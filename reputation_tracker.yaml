@@ -59,6 +59,9 @@ services:
     environment:
       POSTGRES_HOST: haf
       POSTGRES_USER: reptracker_owner
+      # Connections massive sync stages block ranges ahead on; live sync always uses one.
+      # 1 keeps the serial sync. Images without reputation_tracker #34 ignore it.
+      REPTRACKER_SYNC_PARALLELISM: ${REPTRACKER_SYNC_PARALLELISM:-4}
       # block-processing log, kept in the datadir (survives compose down; rotated by the logrotate service)
       LOG_FILE: /logs/reputation_tracker_block_processing.log
     volumes:
