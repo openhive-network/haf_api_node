@@ -69,8 +69,12 @@ done
 
 # to_regtype first: to_regprocedure on a signature naming a missing type is an error
 # on some PostgreSQL versions rather than NULL.
-if [ "$(query "SELECT CASE WHEN to_regtype('hafd.context_name') IS NULL THEN false
-                           ELSE to_regprocedure('${PACING_FUNCTION}') IS NOT NULL END")" != t ]; then
+# A failed query exits 1 (and the service restarts) rather than reading as "unavailable",
+# which would leave the whole replay unpaced.
+available=$(query "SELECT CASE WHEN to_regtype('hafd.context_name') IS NULL THEN false
+                               ELSE to_regprocedure('${PACING_FUNCTION}') IS NOT NULL END") ||
+    die "cannot check for ${PACING_FUNCTION}, retrying after a restart"
+if [ "${available}" != t ]; then
     log "unavailable: this HAF has no ${PACING_FUNCTION}, not registering any context"
     exit 0
 fi
