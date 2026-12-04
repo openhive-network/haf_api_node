@@ -11,6 +11,9 @@ services:
   pgbadger:
     logging:
       driver: local
+  haf-massive-sync-pacing:
+    logging:
+      driver: local
   hive-openapi-spec:
     logging:
       driver: local

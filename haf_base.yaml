@@ -87,6 +87,9 @@ services:
         host    haf_block_log    haf_fyp_owner    ${COMPOSE_PROJECT_NAME}-haf-fyp-ranker-1.${NETWORK_NAME}                      trust\n
         host    haf_block_log    haf_fyp_user     ${COMPOSE_PROJECT_NAME}-haf-fyp-api-1.${NETWORK_NAME}                         trust\n
 
+        # haf_admin registers app contexts for massive-sync pacing (haf/massive_sync_pacing.sh)\n
+        host    haf_block_log    haf_admin        ${COMPOSE_PROJECT_NAME}-haf-massive-sync-pacing-1.${NETWORK_NAME}             trust\n
+        \n
         host    haf_block_log    haf_admin        ${COMPOSE_PROJECT_NAME}-hafah-uninstall-1.${NETWORK_NAME}                     trust\n
         host    haf_block_log    haf_admin        ${COMPOSE_PROJECT_NAME}-hafah-install-1.${NETWORK_NAME}                       trust\n
         \n
@@ -227,6 +230,38 @@ services:
       timeout: 2s
       retries: 10
       start_period: 72h
+  # Registers the heavy apps' contexts for HAF massive-sync pacing as their installs
+  # create them, and again after a reinstall; see haf/massive_sync_pacing.sh and
+  # "Massive-sync pacing" in README.md.  Exits at once when HAF_MASSIVE_SYNC_PACING=off
+  # or when the HAF image has no pacing function.  Nothing depends on it.
+  haf-massive-sync-pacing:
+    image: ${HAF_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/haf}:${HAF_VERSION:-${HIVE_API_NODE_VERSION}}
+    profiles:
+      - core
+    networks:
+      - haf-network
+    init: true
+    entrypoint: ["/bin/bash", "/massive_sync_pacing.sh"]
+    environment:
+      PGHOST: haf
+      PGUSER: haf_admin
+      PGDATABASE: haf_block_log
+      PGCONNECT_TIMEOUT: 5
+      HAF_MASSIVE_SYNC_PACING: ${HAF_MASSIVE_SYNC_PACING:-on}
+      HAF_MASSIVE_SYNC_PACING_LEAD: ${HAF_MASSIVE_SYNC_PACING_LEAD:-100000}
+      HAF_MASSIVE_SYNC_PACING_CONTEXTS: ${HAF_MASSIVE_SYNC_PACING_CONTEXTS:-haf_stats,hafbe_app,hafbe_bal,reptracker_app,hivemind_app}
+    volumes:
+      - type: bind
+        source: ./haf/massive_sync_pacing.sh
+        target: /massive_sync_pacing.sh
+        read_only: true
+    restart: on-failure
+    depends_on:
+      # started, not healthy: hived's API answers only after the replay, and the
+      # contexts must be registered while it replays.  The script waits for the database.
+      haf:
+        condition: service_started
+        restart: true
   hive-openapi-spec:
     image: ${HIVE_OPENAPI_SPEC_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/hive/openapi-spec}:${HIVE_OPENAPI_VERSION:-${HIVE_VERSION:-${HIVE_API_NODE_VERSION}}}
     profiles:
