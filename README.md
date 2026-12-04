@@ -225,6 +225,39 @@ waits for HAF to be fully up inside its block-processing container.  On the hive
 haf_stats still gets only as far as hivemind has synced.  The block-processing healthchecks' start periods (48h, 72h for
 hivemind) count from the container's start, which is now the start of the replay.
 
+###### Massive-sync pacing: keeping the heavy apps with hived
+
+With massive-sync pacing, hived pauses its replay whenever it gets more than a set number of
+blocks (the max lead) ahead of a registered HAF app that is still in massive sync, so the
+heavy apps keep up with hived instead of each finishing its own catch-up long after the replay.
+It matters when the apps sync while hived replays, i.e. with early app start.
+
+A HAF app is paced only once its context is registered with
+`hive.app_set_massive_sync_pacing`.  The stack does that by default: the `haf-massive-sync-pacing`
+service (profile `core`) registers each listed context as soon as its install creates it, and
+registers it again after a reinstall, which creates a new context.  Its log names each context
+it registers:
+
+```bash
+docker compose logs haf-massive-sync-pacing
+```
+
+It is configured in `.env`:
+
+```bash
+HAF_MASSIVE_SYNC_PACING=on            # off: register nothing
+HAF_MASSIVE_SYNC_PACING_LEAD=100000   # max lead, in blocks
+HAF_MASSIVE_SYNC_PACING_CONTEXTS=haf_stats,hafbe_app,hafbe_bal,reptracker_app,hivemind_app
+```
+
+To turn pacing off, set `HAF_MASSIVE_SYNC_PACING=off` and recreate the service
+(`docker compose up -d haf-massive-sync-pacing`); it then logs that and exits.  That stops new
+registrations only: a context already registered stays registered until its app is reinstalled.
+A listed context whose app isn't running is never created, and is not waited for.
+
+`hive.app_set_massive_sync_pacing` is newer than HAF 1.28.8.  On a HAF without it the service
+logs that pacing is unavailable and exits; the stack runs as it would without pacing.
+
 ###### Reducing Writebacks
 
 You can tune your system to reduce how often the kernel flushes dirty pages to disk.  This
