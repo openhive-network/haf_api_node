@@ -55,11 +55,11 @@ issues:
 verification:
   quick:
     adapter: command
-    args: [".aidev/run-checks.sh", "quick", "compose-lint", "shellcheck", "log-rotation", "caddy-validate"]
+    args: [".aidev/run-checks.sh", "quick", "compose-lint", "shellcheck", "log-rotation", "massive-sync-pacing", "caddy-validate"]
     artifacts: ["test-results/quick/"]
   full:
     adapter: command
-    args: [".aidev/run-checks.sh", "full", "compose-lint", "shellcheck", "log-rotation", "caddy-validate", "caddy-smoke"]
+    args: [".aidev/run-checks.sh", "full", "compose-lint", "shellcheck", "log-rotation", "massive-sync-pacing", "caddy-validate", "caddy-smoke"]
     artifacts: ["test-results/full/"]
   baseline:
     adapter: command
@@ -67,15 +67,15 @@ verification:
     artifacts: ["test-results/baseline/"]
   canary:
     adapter: command
-    args: [".aidev/run-checks.sh", "canary", "compose-lint", "shellcheck", "log-rotation", "caddy-validate", "caddy-smoke"]
+    args: [".aidev/run-checks.sh", "canary", "compose-lint", "shellcheck", "log-rotation", "massive-sync-pacing", "caddy-validate", "caddy-smoke"]
     artifacts: ["test-results/canary/"]
   static:
     adapter: command
-    args: [".aidev/run-checks.sh", "static", "compose-lint", "shellcheck", "log-rotation", "caddy-validate"]
+    args: [".aidev/run-checks.sh", "static", "compose-lint", "shellcheck", "log-rotation", "massive-sync-pacing", "caddy-validate"]
     artifacts: ["test-results/static/"]
   coverage:
     adapter: command
-    args: [".aidev/run-checks.sh", "coverage", "compose-lint", "shellcheck", "log-rotation", "caddy-validate"]
+    args: [".aidev/run-checks.sh", "coverage", "compose-lint", "shellcheck", "log-rotation", "massive-sync-pacing", "caddy-validate"]
     artifacts: ["test-results/coverage/"]
   system:
     adapter: command

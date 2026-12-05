@@ -19,6 +19,10 @@
 # zfs_arc_max is larger than the plan; without an override, larger than any plan memory_plan.sh
 # makes (other services at their minimum), so a limit it applied is not warned about.  The
 # boot-time value in the host's /etc/modprobe.d is not visible here, memory_plan.sh compares that one.
+#
+# hived's massive-sync pacing options are appended to its arguments from HAF_MASSIVE_SYNC_PACING_MODE,
+# _MAX_PAUSE, _RELEASE_DISTANCE and _DENSE_OPS_PER_BLOCK, each only when set: hived refuses to start on
+# an option it does not know, and older HAF images know none of them.
 
 set -euo pipefail
 
@@ -77,4 +81,13 @@ report_huge_pages() {
 huge_page_kb=$(pg_huge_page_size_kb /)
 report_huge_pages "$(pg_huge_pages_count "$shared_buffers_gb" "$huge_page_kb")" "$huge_page_kb" &
 
-exec /home/hived/docker_entrypoint.sh "$@"
+pacing_args=()
+for option in mode:HAF_MASSIVE_SYNC_PACING_MODE max-pause:HAF_MASSIVE_SYNC_PACING_MAX_PAUSE \
+    release-distance:HAF_MASSIVE_SYNC_PACING_RELEASE_DISTANCE dense-ops-per-block:HAF_MASSIVE_SYNC_PACING_DENSE_OPS_PER_BLOCK; do
+  variable="${option#*:}"
+  value="${!variable:-}"
+  [ -z "$value" ] || pacing_args+=("--psql-massive-sync-pacing-${option%%:*}=$value")
+done
+[ "${#pacing_args[@]}" -eq 0 ] || echo "hived's massive-sync pacing options from .env: ${pacing_args[*]}"
+
+exec /home/hived/docker_entrypoint.sh "$@" "${pacing_args[@]}"
