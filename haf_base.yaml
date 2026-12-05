@@ -37,6 +37,11 @@ services:
       P2P_ENDPOINT: ${P2P_ENDPOINT:-}
       WS_ENDPOINT: ${WS_ENDPOINT:-}
       HTTP_ENDPOINT: ${HTTP_ENDPOINT:-}
+      # hived's massive-sync pacing options, passed only when set (haf/entrypoint.sh; see .env.example)
+      HAF_MASSIVE_SYNC_PACING_MODE: ${HAF_MASSIVE_SYNC_PACING_MODE:-}
+      HAF_MASSIVE_SYNC_PACING_MAX_PAUSE: ${HAF_MASSIVE_SYNC_PACING_MAX_PAUSE:-}
+      HAF_MASSIVE_SYNC_PACING_RELEASE_DISTANCE: ${HAF_MASSIVE_SYNC_PACING_RELEASE_DISTANCE:-}
+      HAF_MASSIVE_SYNC_PACING_DENSE_OPS_PER_BLOCK: ${HAF_MASSIVE_SYNC_PACING_DENSE_OPS_PER_BLOCK:-}
       PG_ACCESS: "
         # haf_maintainer for background vacuum/index operations (hived connects via Unix socket)\n
         local   haf_block_log    haf_maintainer                                                                trust\n
@@ -232,8 +237,9 @@ services:
       start_period: 72h
   # Registers the heavy apps' contexts for HAF massive-sync pacing as their installs
   # create them, and again after a reinstall; see haf/massive_sync_pacing.sh and
-  # "Massive-sync pacing" in README.md.  Exits at once when HAF_MASSIVE_SYNC_PACING=off
-  # or when the HAF image has no pacing function.  Nothing depends on it.
+  # "Massive-sync pacing" in README.md.  With HAF_MASSIVE_SYNC_PACING=off it clears the
+  # listed contexts' registrations and exits; it exits at once when the HAF image has no
+  # pacing function.  Nothing depends on it.
   haf-massive-sync-pacing:
     image: ${HAF_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/haf}:${HAF_VERSION:-${HIVE_API_NODE_VERSION}}
     profiles:
@@ -249,7 +255,8 @@ services:
       PGCONNECT_TIMEOUT: 5
       HAF_MASSIVE_SYNC_PACING: ${HAF_MASSIVE_SYNC_PACING:-on}
       HAF_MASSIVE_SYNC_PACING_LEAD: ${HAF_MASSIVE_SYNC_PACING_LEAD:-100000}
-      HAF_MASSIVE_SYNC_PACING_CONTEXTS: ${HAF_MASSIVE_SYNC_PACING_CONTEXTS:-haf_stats,hafbe_app,hafbe_bal,reptracker_app,hivemind_app}
+      HAF_MASSIVE_SYNC_PACING_CONTEXTS: ${HAF_MASSIVE_SYNC_PACING_CONTEXTS:-haf_stats,hafbe_app,hafbe_bal,btracker_app,reptracker_app,hivemind_app}
+      HAF_MASSIVE_SYNC_PACING_INTERVAL: ${HAF_MASSIVE_SYNC_PACING_INTERVAL:-15}
     volumes:
       - type: bind
         source: ./haf/massive_sync_pacing.sh

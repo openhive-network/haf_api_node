@@ -17,6 +17,8 @@
 #                     `caddy validate`; one junit case per variant
 #   - caddy-smoke     caddy serving the rendered template with stub upstreams; one junit
 #                     case per route checked (.aidev/caddy_smoke.py)
+#   - massive-sync-pacing  ci/scripts/test-massive-sync-pacing.sh (skips the parts that need a
+#                     docker daemon when there is none)
 #
 # Reports go to test-results/<suite>/: junit.xml (one case per step) plus
 # caddy-validate.xml and caddy-smoke.xml.
@@ -102,6 +104,7 @@ for s in "$@"; do
         log-rotation) step log-rotation python3 log_rotation/sync_log_rotation.py --check ;;
         caddy-validate) step caddy-validate caddy_validate ;;
         caddy-smoke) step caddy-smoke python3 .aidev/caddy_smoke.py "$out" ;;
+        massive-sync-pacing) step massive-sync-pacing bash ci/scripts/test-massive-sync-pacing.sh ;;
         *) echo "unknown step: $s" >&2; exit 2 ;;
     esac
 done

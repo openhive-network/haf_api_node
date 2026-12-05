@@ -245,15 +245,43 @@ docker compose logs haf-massive-sync-pacing
 It is configured in `.env`:
 
 ```bash
-HAF_MASSIVE_SYNC_PACING=on            # off: register nothing
-HAF_MASSIVE_SYNC_PACING_LEAD=100000   # max lead, in blocks
-HAF_MASSIVE_SYNC_PACING_CONTEXTS=haf_stats,hafbe_app,hafbe_bal,reptracker_app,hivemind_app
+HAF_MASSIVE_SYNC_PACING=on            # off: clear the listed contexts' registrations
+HAF_MASSIVE_SYNC_PACING_LEAD=100000   # default max lead, in blocks
+HAF_MASSIVE_SYNC_PACING_CONTEXTS=haf_stats,hafbe_app,hafbe_bal,btracker_app,reptracker_app,hivemind_app
+HAF_MASSIVE_SYNC_PACING_INTERVAL=15   # seconds between checks for new contexts
 ```
 
-To turn pacing off, set `HAF_MASSIVE_SYNC_PACING=off` and recreate the service
-(`docker compose up -d haf-massive-sync-pacing`); it then logs that and exits.  That stops new
-registrations only: a context already registered stays registered until its app is reinstalled.
-A listed context whose app isn't running is never created, and is not waited for.
+An entry of `HAF_MASSIVE_SYNC_PACING_CONTEXTS` may carry its own max lead as `context:lead`, which
+wins over `HAF_MASSIVE_SYNC_PACING_LEAD`: with `haf_stats:2000000,hivemind_app`, haf_stats is
+registered at 2,000,000 blocks and hivemind at the default lead.  A listed context whose app isn't
+running is never created, and is not waited for.
+
+A context with more than one massive stage, like hivemind's (it restores its indexes in
+`MASSIVE_WITH_INDEXES` near the head), is registered only on a HAF whose hived does not pace a context
+that processes no blocks (haf#589: the `processing_blocks` column of `hive.massive_sync_contexts()`).
+An older hived would hold the whole replay for that context until its max pause, so on such a HAF the
+service logs that it is not registering it, and registers the others.
+
+hived's own pacing options can be set in `.env` too.  Each is empty by default and passed to hived
+only when set, because hived refuses to start on an option it does not know:
+
+| `.env` | hived option | needs |
+|---|---|---|
+| `HAF_MASSIVE_SYNC_PACING_MAX_PAUSE` | `psql-massive-sync-pacing-max-pause` | HAF develop newer than 1.28.8 |
+| `HAF_MASSIVE_SYNC_PACING_RELEASE_DISTANCE` | `psql-massive-sync-pacing-release-distance` | HAF develop newer than 1.28.8 |
+| `HAF_MASSIVE_SYNC_PACING_DENSE_OPS_PER_BLOCK` | `psql-massive-sync-pacing-dense-ops-per-block` | HAF develop newer than 1.28.8 |
+| `HAF_MASSIVE_SYNC_PACING_MODE` | `psql-massive-sync-pacing-mode` (`head`, `spread`, `slack`) | haf#599 (haf `aidev/integration`) |
+
+They take effect when the `haf` container is recreated (`docker compose up -d haf`).
+
+To turn pacing off, use either of:
+
+- `HAF_MASSIVE_SYNC_PACING=off`, then recreate the service (`docker compose up -d haf-massive-sync-pacing`).
+  It clears the registration of each listed context that exists (`hive.app_clear_massive_sync_pacing`),
+  logs each, and exits; hived ends a pause it is in at its next reading.  It works mid-replay.  By hand,
+  as `haf_admin`: `SELECT hive.app_clear_massive_sync_pacing('hivemind_app');`
+- hived's `--psql-massive-sync-pacing=false`, which makes hived ignore every registration (add it to
+  `ARGUMENTS` and recreate the `haf` container, which restarts hived).
 
 `hive.app_set_massive_sync_pacing` is newer than HAF 1.28.8.  On a HAF without it the service
 logs that pacing is unavailable and exits; the stack runs as it would without pacing.
