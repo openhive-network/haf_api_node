@@ -17,7 +17,12 @@
 # loaded (an empty value is left out), also with pacing off; once HAF and every such context
 # are live they are reset and io_workers is back at its live value; a start against a live node resets a
 # leftover and no unmanaged ALTER SYSTEM setting; HAF_MASSIVE_SYNC_PG_SETTINGS=off sets
-# nothing while in massive sync and resets a leftover.
+# nothing while in massive sync and resets a leftover.  A parameter configured (in a file
+# other than postgresql.auto.conf) better than its massive-sync value keeps it, larger
+# (max_wal_size=192GB) and smaller (bgwriter_delay=20ms against 50ms) alike, with no postgresql.auto.conf
+# entry and a log line naming both values; a leftover of a stop mid-sync is reset to that
+# configured value; a leftover larger than the massive-sync value over the stock configuration
+# does not count as configured; each change is logged with its old and new value.
 # Also checks that haf_base.yaml's service runs it.
 # Needs a docker daemon; skips (exit 0) with the reason when there is none.
 
@@ -212,7 +217,10 @@ LIVE_IO_WORKERS=$(io_workers)
 # has no stages and does not count).
 [ "$(pacing 3 HAF_MASSIVE_SYNC_PACING=off "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "switching the settings with pacing off did not keep running"; }
 [ "$(auto_conf)" = "$SYNC_VALUES" ] || { cat "$WORK/log"; fail "in massive sync postgresql.auto.conf held '$(auto_conf)', not $SYNC_VALUES"; }
-expect_log "massive sync, HAF not live, not live: haf_stats,hivemind_app: set bgwriter_delay=10ms bgwriter_lru_maxpages=10000 bgwriter_lru_multiplier=10 max_wal_size=64GB io_workers=12" "sync"
+for change in "bgwriter_delay 200ms -> 10ms" "bgwriter_lru_maxpages 100 -> 10000" "bgwriter_lru_multiplier 2 -> 10" \
+  "max_wal_size 1GB -> 64GB" "io_workers $LIVE_IO_WORKERS -> 12"; do
+  expect_log "massive sync, HAF not live, not live: haf_stats,hivemind_app: $change\$" "sync"
+done
 loaded=$(sql "SELECT string_agg(name || '=' || setting || COALESCE(unit, ''), ',' ORDER BY name) FROM pg_settings
               WHERE name IN ('bgwriter_delay', 'bgwriter_lru_maxpages', 'bgwriter_lru_multiplier', 'io_workers')")
 [ "$loaded" = "bgwriter_delay=10ms,bgwriter_lru_maxpages=10000,bgwriter_lru_multiplier=10,io_workers=12" ] ||
@@ -228,7 +236,7 @@ sql "UPDATE instance_ready SET ready = true;
 ) &
 [ "$(pacing 6 HAF_MASSIVE_SYNC_PACING=off "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "switching the settings did not keep running"; }
 wait
-expect_log "massive sync, not live: hivemind_app: set" "sync with HAF live"
+expect_log "massive sync, not live: hivemind_app: max_wal_size" "sync with HAF live"
 expect_log "HAF and every listed context are live: reset bgwriter_delay bgwriter_lru_maxpages bgwriter_lru_multiplier io_workers max_wal_size to the values of haf_postgresql_conf.d" "live"
 [ -z "$(auto_conf)" ] || { cat "$WORK/log"; fail "once live postgresql.auto.conf still held '$(auto_conf)'"; }
 [ "$(io_workers)" = "$LIVE_IO_WORKERS" ] || { cat "$WORK/log"; fail "once live io_workers was $(io_workers), not the live $LIVE_IO_WORKERS"; }
@@ -256,3 +264,36 @@ echo "ok    an empty value leaves its parameter out of the massive-sync values, 
 expect_log "HAF_MASSIVE_SYNC_PG_SETTINGS=off: reset bgwriter_delay bgwriter_lru_maxpages bgwriter_lru_multiplier" "off with leftovers"
 [ -z "$(auto_conf)" ] || { cat "$WORK/log"; fail "HAF_MASSIVE_SYNC_PG_SETTINGS=off in massive sync left '$(auto_conf)'"; }
 echo "ok    HAF_MASSIVE_SYNC_PG_SETTINGS=off sets nothing during a massive sync and resets a leftover"
+
+######### Configured better than the massive-sync values #########
+
+docker exec "$NAME" sh -c 'printf "max_wal_size = 192GB\nbgwriter_delay = 20ms\n" > "$PGDATA/zz-replay.conf"
+  echo "include_if_exists = '"'"'zz-replay.conf'"'"'" >> "$PGDATA/postgresql.conf"'
+sql "SELECT pg_reload_conf()" >/dev/null
+KEPT_VALUES="bgwriter_lru_maxpages=10000,bgwriter_lru_multiplier=10,io_workers=12"
+
+[ "$(pacing 3 HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY=50ms "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "switching the settings did not keep running"; }
+[ "$(auto_conf)" = "$KEPT_VALUES" ] || { cat "$WORK/log"; fail "configured better, postgresql.auto.conf held '$(auto_conf)', not $KEPT_VALUES"; }
+[ "$(sql "SHOW max_wal_size")" = 192GB ] || { cat "$WORK/log"; fail "configured at 192GB, max_wal_size was $(sql "SHOW max_wal_size")"; }
+[ "$(sql "SHOW bgwriter_delay")" = 20ms ] || { cat "$WORK/log"; fail "configured at 20ms, bgwriter_delay was $(sql "SHOW bgwriter_delay")"; }
+expect_log "max_wal_size kept at 192GB (configured larger than 64GB, in .*/zz-replay.conf)" "max_wal_size configured larger"
+expect_log "bgwriter_delay kept at 20ms (configured smaller than 50ms, in .*/zz-replay.conf)" "bgwriter_delay configured smaller"
+expect_log "bgwriter_lru_maxpages 100 -> 10000" "a change next to a kept value"
+echo "ok    a parameter configured better than its massive-sync value keeps it, with no postgresql.auto.conf entry"
+
+sql "ALTER SYSTEM SET max_wal_size = '64GB'" >/dev/null
+sql "SELECT pg_reload_conf()" >/dev/null
+[ "$(pacing 3 "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "switching the settings did not keep running"; }
+[ "$(auto_conf)" = "bgwriter_delay=10ms,$KEPT_VALUES" ] || { cat "$WORK/log"; fail "over a leftover 64GB postgresql.auto.conf held '$(auto_conf)', not bgwriter_delay=10ms,$KEPT_VALUES"; }
+[ "$(sql "SHOW max_wal_size")" = 192GB ] || { cat "$WORK/log"; fail "over a leftover 64GB, max_wal_size was $(sql "SHOW max_wal_size")"; }
+expect_log "max_wal_size 64GB -> 192GB (postgresql.auto.conf's value reset)" "leftover under the configured value"
+expect_log "bgwriter_delay 20ms -> 10ms$" "massive-sync value better than the configured one"
+echo "ok    a leftover massive-sync value below the configured one is reset to it"
+
+docker exec "$NAME" sh -c ': > "$PGDATA/zz-replay.conf"'
+sql "ALTER SYSTEM SET max_wal_size = '256GB'" >/dev/null
+sql "SELECT pg_reload_conf()" >/dev/null
+[ "$(pacing 3 "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "switching the settings did not keep running"; }
+[ "$(auto_conf)" = "$SYNC_VALUES" ] || { cat "$WORK/log"; fail "over a leftover 256GB postgresql.auto.conf held '$(auto_conf)', not $SYNC_VALUES"; }
+expect_log "max_wal_size 256GB -> 64GB$" "leftover above the stock value"
+echo "ok    a leftover in postgresql.auto.conf does not count as configured"

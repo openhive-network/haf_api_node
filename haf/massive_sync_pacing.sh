@@ -27,6 +27,11 @@
 # postgresql.auto.conf: on a start against a live node, and with
 # HAF_MASSIVE_SYNC_PG_SETTINGS=off, it resets any of them found there (a leftover of a
 # stop mid-sync) and sets nothing.  An empty value leaves its parameter at the live value.
+# The switch never makes a parameter worse than configured: one where a larger (or smaller)
+# value is better keeps its configured value when that is already at least as good as the
+# massive-sync value.  The configured value is the last one in the configuration files other
+# than postgresql.auto.conf, else the built-in default, so a leftover of this service never
+# counts.  Each change is logged with its old and new value, each kept parameter with both.
 #
 # Exits 0 once neither registering nor the settings switch has anything left to do.
 #
@@ -46,19 +51,20 @@ CONTEXTS="${HAF_MASSIVE_SYNC_PACING_CONTEXTS:-haf_stats,hafbe_app,hafbe_bal,btra
 INTERVAL="${HAF_MASSIVE_SYNC_PACING_INTERVAL:-15}"
 PG_SWITCH="${HAF_MASSIVE_SYNC_PG_SETTINGS:-on}"
 
-# parameter, its environment variable, default massive-sync value, value pattern.  The
-# defaults let the background writer clean far ahead of the backends (a round every 10ms
-# instead of 200ms, ten times the recent allocation rate), space checkpoints out and give
-# the heap reads of the index builds more I/O workers (io_method=worker only); the live
-# values come from pgtune.conf.  "-" defaults are empty: the live value stays.
+# parameter, its environment variable, default massive-sync value, the direction in which
+# a value is better (larger, smaller or - for none), value pattern.  The defaults let the
+# background writer clean far ahead of the backends (a round every 10ms instead of 200ms,
+# ten times the recent allocation rate), space checkpoints out and give the heap reads of
+# the index builds more I/O workers (io_method=worker only); the live values come from
+# pgtune.conf.  "-" defaults are empty: the live value stays.
 PG_SETTINGS=(
-    "bgwriter_delay HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY 10ms ^[1-9][0-9]*(ms|s)?$"
-    "bgwriter_lru_maxpages HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MAXPAGES 10000 ^[0-9]+$"
-    "bgwriter_lru_multiplier HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MULTIPLIER 10 ^[0-9]+(\.[0-9]+)?$"
-    "max_wal_size HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE 64GB ^[1-9][0-9]*(kB|MB|GB|TB)?$"
-    "checkpoint_timeout HAF_MASSIVE_SYNC_PG_CHECKPOINT_TIMEOUT - ^[1-9][0-9]*(s|min|h|d)?$"
-    "checkpoint_completion_target HAF_MASSIVE_SYNC_PG_CHECKPOINT_COMPLETION_TARGET - ^(0(\.[0-9]+)?|1(\.0+)?)$"
-    "io_workers HAF_MASSIVE_SYNC_PG_IO_WORKERS 12 ^([1-9]|[12][0-9]|3[0-2])$"
+    "bgwriter_delay HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY 10ms smaller ^[1-9][0-9]*(ms|s)?$"
+    "bgwriter_lru_maxpages HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MAXPAGES 10000 larger ^[0-9]+$"
+    "bgwriter_lru_multiplier HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MULTIPLIER 10 larger ^[0-9]+(\.[0-9]+)?$"
+    "max_wal_size HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE 64GB larger ^[1-9][0-9]*(kB|MB|GB|TB)?$"
+    "checkpoint_timeout HAF_MASSIVE_SYNC_PG_CHECKPOINT_TIMEOUT - larger ^[1-9][0-9]*(s|min|h|d)?$"
+    "checkpoint_completion_target HAF_MASSIVE_SYNC_PG_CHECKPOINT_COMPLETION_TARGET - - ^(0(\.[0-9]+)?|1(\.0+)?)$"
+    "io_workers HAF_MASSIVE_SYNC_PG_IO_WORKERS 12 larger ^([1-9]|[12][0-9]|3[0-2])$"
 )
 
 PACING_FUNCTION="hive.app_set_massive_sync_pacing(hafd.context_name, integer)"
@@ -111,24 +117,101 @@ reset_pg_settings() {
     log "$1: reset ${present//$'\n'/ } to the values of haf_postgresql_conf.d"
 }
 
-# apply_pg_settings WHY: sets the massive-sync values, resetting a parameter whose value is empty.
-# A parameter this server does not know (io_workers before PostgreSQL 18) is skipped.
-apply_pg_settings() {
-    local statements=() values=() skipped=() known name
-    known=$(query "SELECT string_agg(name, ' ') FROM pg_settings WHERE name = ANY (${PG_NAME_ARRAY})") ||
-        { log "$1: cannot read pg_settings, retrying in ${INTERVAL}s"; return 1; }
+# pg_settings_plan: one row per managed parameter this server knows, in PG_SETTINGS order:
+# name|action|value in force|configured value|where it is configured|configured relative to
+# the massive-sync value|t when postgresql.auto.conf holds it.  The action is reset for an
+# empty value, keep when the configured value is at least as good as the massive-sync one,
+# else set.  Both values are compared in absolute units (bytes, milliseconds), each read
+# with its parameter's unit when it has no suffix; one that does not read as a number is
+# never kept.
+pg_settings_plan() {
+    local wanted=() ord=0 name
     for name in "${PG_NAMES[@]}"; do
-        if [[ " ${known} " != *" ${name} "* ]]; then
-            skipped+=("${name}")
-        elif [ -n "${PG_VALUE[${name}]}" ]; then
-            statements+=("ALTER SYSTEM SET ${name} = '${PG_VALUE[${name}]}'")
-            values+=("${name}=${PG_VALUE[${name}]}")
-        else
-            statements+=("ALTER SYSTEM RESET ${name}")
-        fi
+        ord=$((ord + 1))
+        wanted+=("(${ord}, '${name}', '${PG_VALUE[${name}]}', '${PG_DIRECTION[${name}]}')")
     done
-    pg_settings_command "${statements[@]}" || { log "$1: setting ${values[*]} failed, retrying in ${INTERVAL}s"; return 1; }
-    log "$1: set ${values[*]:-nothing (every value is empty)}${skipped[*]:+; this PostgreSQL has no ${skipped[*]}, left out}"
+    query "WITH wanted (ord, name, value, direction) AS (VALUES $(IFS=,; echo "${wanted[*]}")),
+           unit_factor (suffix, factor) AS (VALUES ('B', 1::numeric), ('kB', 1024), ('MB', 1048576), ('GB', 1073741824),
+                                                   ('TB', 1099511627776), ('us', 0.001), ('ms', 1), ('s', 1000),
+                                                   ('min', 60000), ('h', 3600000), ('d', 86400000)),
+           configured AS (SELECT DISTINCT ON (name) name, setting, sourcefile FROM pg_file_settings
+                          WHERE name = ANY (${PG_NAME_ARRAY}) AND error IS NULL
+                            AND sourcefile NOT LIKE '%/postgresql.auto.conf'
+                          ORDER BY name, seqno DESC),
+           plan AS (SELECT w.*, s.unit, current_setting(w.name) AS current_value,
+                           COALESCE(c.setting, s.boot_val) AS configured_raw,
+                           COALESCE(c.setting, s.boot_val || COALESCE(s.unit, '')) AS configured,
+                           COALESCE(c.sourcefile, 'the built-in default') AS source,
+                           EXISTS (SELECT 1 FROM pg_file_settings a
+                                   WHERE a.name = w.name AND a.sourcefile LIKE '%/postgresql.auto.conf') AS in_auto
+                    FROM wanted w JOIN pg_settings s USING (name) LEFT JOIN configured c USING (name)),
+           amounts AS (SELECT p.name, k.kind,
+                              CASE WHEN parts[2] <> '' THEN parts[1]::numeric * fv.factor
+                                   WHEN unit_parts[2] = '' THEN parts[1]::numeric
+                                   ELSE parts[1]::numeric * COALESCE(NULLIF(unit_parts[1], '')::numeric, 1) * fu.factor END AS amount
+                       FROM plan p
+                       CROSS JOIN LATERAL (VALUES ('wanted', p.value), ('configured', p.configured_raw)) AS k (kind, text_value)
+                       CROSS JOIN LATERAL regexp_match(btrim(k.text_value), '^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$') AS v (parts)
+                       CROSS JOIN LATERAL regexp_match(COALESCE(p.unit, ''), '^([0-9]*)(.*)$') AS u (unit_parts)
+                       LEFT JOIN unit_factor fv ON fv.suffix = parts[2]
+                       LEFT JOIN unit_factor fu ON fu.suffix = unit_parts[2]),
+           compared AS (SELECT p.*,
+                               (SELECT amount FROM amounts a WHERE a.name = p.name AND a.kind = 'wanted') AS wanted_amount,
+                               (SELECT amount FROM amounts a WHERE a.name = p.name AND a.kind = 'configured') AS configured_amount
+                        FROM plan p)
+           SELECT name,
+                  CASE WHEN value = '' THEN 'reset'
+                       WHEN direction = 'larger' AND configured_amount >= wanted_amount THEN 'keep'
+                       WHEN direction = 'smaller' AND configured_amount <= wanted_amount THEN 'keep'
+                       ELSE 'set' END,
+                  current_value, configured, source,
+                  CASE WHEN configured_amount = wanted_amount THEN 'equal to'
+                       WHEN configured_amount > wanted_amount THEN 'larger than'
+                       ELSE 'smaller than' END,
+                  in_auto
+           FROM compared ORDER BY ord"
+}
+
+# apply_pg_settings WHY: sets the massive-sync values, keeping a parameter whose configured
+# value is at least as good and resetting one whose value is empty (pg_settings_plan); either
+# is reset only when postgresql.auto.conf holds it.  A parameter this server does not know
+# (io_workers before PostgreSQL 18) is skipped.
+apply_pg_settings() {
+    local plan statements=() changes=() skipped=() name action current configured source relation in_auto
+    plan=$(pg_settings_plan) || { log "$1: cannot read pg_settings, retrying in ${INTERVAL}s"; return 1; }
+    for name in "${PG_NAMES[@]}"; do
+        [[ $'\n'"${plan}" == *$'\n'"${name}|"* ]] || skipped+=("${name}")
+    done
+    while IFS='|' read -r name action current configured source relation in_auto; do
+        [ -n "${name}" ] || continue
+        case "${action}" in
+            set)
+                statements+=("ALTER SYSTEM SET ${name} = '${PG_VALUE[${name}]}'")
+                changes+=("${name} ${current} -> ${PG_VALUE[${name}]}")
+                ;;
+            keep)
+                changes+=("${name} kept at ${configured} (configured ${relation} ${PG_VALUE[${name}]}, in ${source})")
+                if [ "${in_auto}" = t ]; then
+                    statements+=("ALTER SYSTEM RESET ${name}")
+                    changes+=("${name} ${current} -> ${configured} (postgresql.auto.conf's value reset)")
+                fi
+                ;;
+            reset)
+                if [ "${in_auto}" = t ]; then
+                    statements+=("ALTER SYSTEM RESET ${name}")
+                    changes+=("${name} ${current} -> ${configured} (empty massive-sync value, postgresql.auto.conf's value reset)")
+                fi
+                ;;
+        esac
+    done <<< "${plan}"
+    if [ "${#statements[@]}" -gt 0 ]; then
+        pg_settings_command "${statements[@]}" ||
+            { log "$1: ${statements[*]} failed, retrying in ${INTERVAL}s"; return 1; }
+    fi
+    local change
+    for change in "${changes[@]}"; do log "$1: ${change}"; done
+    [ "${#changes[@]}" -gt 0 ] || log "$1: nothing to change (every value is empty)"
+    [ "${#skipped[@]}" -eq 0 ] || log "$1: this PostgreSQL has no ${skipped[*]}, left out"
 }
 
 # switch_pg_settings: applies or resets the massive-sync settings when the phase changes.
@@ -168,14 +251,16 @@ esac
 # The values are interpolated into SQL, so each must match its pattern.  Set but empty
 # leaves the parameter at its live value; unset takes the default.
 declare -A PG_VALUE=()
+declare -A PG_DIRECTION=()
 PG_NAMES=()
 for spec in "${PG_SETTINGS[@]}"; do
-    read -r name variable default pattern <<< "${spec}"
+    read -r name variable default direction pattern <<< "${spec}"
     [ "${default}" != - ] || default=""
     value="${!variable-${default}}"
     [ -z "${value}" ] || [[ "${value}" =~ ${pattern} ]] || die "${variable} must match ${pattern}, not '${value}'"
     PG_NAMES+=("${name}")
     PG_VALUE[${name}]="${value}"
+    PG_DIRECTION[${name}]="${direction}"
 done
 QUOTED_NAMES=$(printf "'%s'," "${PG_NAMES[@]}")
 PG_NAME_ARRAY="ARRAY[${QUOTED_NAMES%,}]"
