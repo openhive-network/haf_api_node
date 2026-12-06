@@ -278,13 +278,56 @@ To turn pacing off, use either of:
 
 - `HAF_MASSIVE_SYNC_PACING=off`, then recreate the service (`docker compose up -d haf-massive-sync-pacing`).
   It clears the registration of each listed context that exists (`hive.app_clear_massive_sync_pacing`),
-  logs each, and exits; hived ends a pause it is in at its next reading.  It works mid-replay.  By hand,
+  logs each, and exits unless it still switches the PostgreSQL settings (see below); hived ends a pause it is in at its next reading.  It works mid-replay.  By hand,
   as `haf_admin`: `SELECT hive.app_clear_massive_sync_pacing('hivemind_app');`
 - hived's `--psql-massive-sync-pacing=false`, which makes hived ignore every registration (add it to
   `ARGUMENTS` and recreate the `haf` container, which restarts hived).
 
 `hive.app_set_massive_sync_pacing` is newer than HAF 1.28.8.  On a HAF without it the service
-logs that pacing is unavailable and exits; the stack runs as it would without pacing.
+logs that pacing is unavailable and registers nothing; the stack runs as it would without pacing.
+
+###### Massive-sync PostgreSQL settings: keeping the backends from writing dirty pages
+
+During a massive sync the apps dirty the shared buffers faster than PostgreSQL's background
+writer, at its live settings, cleans them, so the apps' own backends end up writing dirty pages
+out before they can reuse a buffer (`IO:DataFileWrite` waits on app sessions).  The
+`haf-massive-sync-pacing` service therefore switches the background writer and checkpoint settings
+for the sync: while HAF is not live, or any context of `HAF_MASSIVE_SYNC_PACING_CONTEXTS` that exists
+is not in its `live` stage, it sets the massive-sync values with `ALTER SYSTEM` and reloads the
+configuration (no restart: every one is reloadable).  `postgresql.auto.conf` is read after
+`haf_postgresql_conf.d`, so it wins while they are set.  Once HAF and every such context are live it
+resets them (`ALTER SYSTEM RESET`) and reloads, so `pgtune.conf`'s values apply again.  If an app
+falls back into massive sync, the values are set again.  Each switch is logged with the values
+(`docker compose logs haf-massive-sync-pacing`).
+
+| `.env` | parameter | massive sync (default) | live (`pgtune.conf` / PostgreSQL) |
+|---|---|---|---|
+| `HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY` | `bgwriter_delay` | `10ms` | `200ms` |
+| `HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MAXPAGES` | `bgwriter_lru_maxpages` | `10000` | `7000` |
+| `HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MULTIPLIER` | `bgwriter_lru_multiplier` | `10` | `2` |
+| `HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE` | `max_wal_size` | `64GB` | `24GB` |
+| `HAF_MASSIVE_SYNC_PG_CHECKPOINT_TIMEOUT` | `checkpoint_timeout` | empty | `60min` |
+| `HAF_MASSIVE_SYNC_PG_CHECKPOINT_COMPLETION_TARGET` | `checkpoint_completion_target` | empty | `0.9` |
+
+The defaults are chosen by reasoning and still have to be confirmed on a replay: the background
+writer runs a round every 10ms (PostgreSQL's minimum) instead of every 200ms and aims to clean ten
+times (the maximum) the buffers the backends recently allocated, with a cap per round that, at 100
+rounds a second, is far above what the disks can write; it only writes buffers that are about to be
+evicted anyway, so the extra writes are few.  A larger `max_wal_size` spaces out the checkpoints
+the WAL volume of a replay requests, at the cost of more WAL on disk and a longer crash recovery.
+`checkpoint_timeout` and `checkpoint_completion_target` already sit at long, spread values, so they
+are left alone unless set.  `backend_flush_after` and the `wal_writer_*` settings are not switched:
+the first makes the backends that still write wait for the writeback, the others concern WAL writes,
+not data pages.  A variable set but empty (`HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE=`) keeps its parameter
+at the live value.  `scripts/replay_metrics_collector.sh` records the relation writes per backend type
+(`pg_stat_io`), the background writer and the checkpoints, and `scripts/replay_metrics_report.sh`
+shows the share of writes the client backends did, to see the effect.
+
+`HAF_MASSIVE_SYNC_PG_SETTINGS=off` sets nothing.  The service treats these parameters in
+`postgresql.auto.conf` as its own: with `off`, and on a start against a live node, it resets any of
+them it finds there (left behind when the service was stopped mid-sync), so set a permanent value for
+one of them in `haf_postgresql_conf.d`, not with `ALTER SYSTEM`.  Switching needs `haf_admin` to be a
+superuser; a failed switch is logged and retried every `HAF_MASSIVE_SYNC_PACING_INTERVAL` seconds.
 
 ###### Reducing Writebacks
 

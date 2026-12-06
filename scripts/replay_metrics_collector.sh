@@ -23,7 +23,17 @@
 #   pg_shared_buffers_mb, pg_checkpoints, pg_buffers_written_checkpoint,
 #   pg_buffers_written_backend, pg_blks_hit, pg_blks_read, pg_cache_hit_pct,
 #   disk_read_kbs, disk_write_kbs,
-#   pg_total_size_gb
+#   pg_total_size_gb,
+#   [with --perf: ipc, stalled_per_insn, cache_miss_pct, branch_miss_pct, l1d_miss_pct,]
+#   pg_io_writes_client, pg_io_writes_client_normal, pg_io_writes_bgwriter,
+#   pg_io_writes_checkpointer, pg_io_writes_other,
+#   pg_bgw_bufs_clean, pg_bgw_maxwritten, pg_ckpt_timed, pg_ckpt_requested
+#
+# The pg_io_writes_* columns are relation blocks written, by backend type (pg_stat_io,
+# PostgreSQL 16+; before that client, bgwriter and checkpointer come from pg_stat_bgwriter);
+# client_normal is the client backends' writes evicting dirty shared buffers (context
+# normal), which the background writer is meant to take off them.  The PostgreSQL
+# counters are cumulative; replay_metrics_report.sh reports their deltas.
 
 set -euo pipefail
 
@@ -85,6 +95,7 @@ COLUMNS="timestamp\tblock_num\tblks_since_last\telapsed_s\tblk_per_sec\tcpu_user
 if [[ "$PERF" == "true" ]]; then
     COLUMNS="${COLUMNS}\tipc\tstalled_per_insn\tcache_miss_pct\tbranch_miss_pct\tl1d_miss_pct"
 fi
+COLUMNS="${COLUMNS}\tpg_io_writes_client\tpg_io_writes_client_normal\tpg_io_writes_bgwriter\tpg_io_writes_checkpointer\tpg_io_writes_other\tpg_bgw_bufs_clean\tpg_bgw_maxwritten\tpg_ckpt_timed\tpg_ckpt_requested"
 
 # Write header if output file doesn't exist or is empty
 write_header() {
@@ -131,6 +142,31 @@ collect_sample() {
                 COALESCE(sum(blks_read), 0)
             FROM pg_stat_database WHERE datname = 'haf_block_log'
         \" 2>/dev/null || echo '0|0|0|0|0'
+
+        echo '=== PG_IO ==='
+        docker exec $CONTAINER psql -U haf_admin -d haf_block_log -t -A -c \"
+            SELECT
+                COALESCE(sum(writes) FILTER (WHERE backend_type = 'client backend'), 0),
+                COALESCE(sum(writes) FILTER (WHERE backend_type = 'client backend' AND context = 'normal'), 0),
+                COALESCE(sum(writes) FILTER (WHERE backend_type = 'background writer'), 0),
+                COALESCE(sum(writes) FILTER (WHERE backend_type = 'checkpointer'), 0),
+                COALESCE(sum(writes) FILTER (WHERE backend_type NOT IN ('client backend', 'background writer', 'checkpointer')), 0)
+            FROM pg_stat_io WHERE object = 'relation'
+        \" 2>/dev/null || docker exec $CONTAINER psql -U haf_admin -d haf_block_log -t -A -c \"
+            SELECT buffers_backend, buffers_backend, buffers_clean, buffers_checkpoint, 0 FROM pg_stat_bgwriter
+        \" 2>/dev/null || echo '0|0|0|0|0'
+
+        echo '=== PG_BGW ==='
+        docker exec $CONTAINER psql -U haf_admin -d haf_block_log -t -A -c \"
+            SELECT buffers_clean, maxwritten_clean FROM pg_stat_bgwriter
+        \" 2>/dev/null || echo '0|0'
+
+        echo '=== PG_CKPT ==='
+        docker exec $CONTAINER psql -U haf_admin -d haf_block_log -t -A -c \"
+            SELECT num_timed, num_requested FROM pg_stat_checkpointer
+        \" 2>/dev/null || docker exec $CONTAINER psql -U haf_admin -d haf_block_log -t -A -c \"
+            SELECT checkpoints_timed, checkpoints_req FROM pg_stat_bgwriter
+        \" 2>/dev/null || echo '0|0'
 
         echo '=== DISKIO ==='
         cat /proc/diskstats | grep -E 'nvme[0-9]+n[0-9]+ ' | head -4
@@ -216,7 +252,7 @@ collect_sample() {
 
     # Parse PG stats
     local pg_stats
-    pg_stats=$(echo "$raw" | sed -n '/=== PG_STAT ===/,/=== DISKIO ===/p' | grep -E '^[0-9]' | head -1)
+    pg_stats=$(echo "$raw" | sed -n '/=== PG_STAT ===/,/=== PG_IO ===/p' | grep -E '^[0-9]' | head -1)
     local pg_ckpt=0 pg_bufs_ckpt=0 pg_bufs_backend=0 pg_blks_hit=0 pg_blks_read=0 pg_cache_hit_pct=0
     if [[ -n "$pg_stats" ]]; then
         IFS='|' read -r pg_ckpt pg_bufs_ckpt pg_bufs_backend pg_blks_hit pg_blks_read <<< "$pg_stats"
@@ -224,6 +260,21 @@ collect_sample() {
             pg_cache_hit_pct=$(awk "BEGIN {printf \"%.1f\", $pg_blks_hit * 100 / ($pg_blks_hit + $pg_blks_read)}")
         fi
     fi
+
+    # Parse relation writes by backend type, background writer and checkpoint counters
+    local pg_io pg_bgw pg_ckpts
+    pg_io=$(echo "$raw" | sed -n '/=== PG_IO ===/,/=== PG_BGW ===/p' | grep -E '^[0-9]' | head -1)
+    pg_bgw=$(echo "$raw" | sed -n '/=== PG_BGW ===/,/=== PG_CKPT ===/p' | grep -E '^[0-9]' | head -1)
+    pg_ckpts=$(echo "$raw" | sed -n '/=== PG_CKPT ===/,/=== DISKIO ===/p' | grep -E '^[0-9]' | head -1)
+    local io_client=0 io_client_normal=0 io_bgwriter=0 io_checkpointer=0 io_other=0
+    local bgw_clean=0 bgw_maxwritten=0 ckpt_timed=0 ckpt_requested=0
+    [[ -z "$pg_io" ]] || IFS='|' read -r io_client io_client_normal io_bgwriter io_checkpointer io_other <<< "$pg_io"
+    [[ -z "$pg_bgw" ]] || IFS='|' read -r bgw_clean bgw_maxwritten <<< "$pg_bgw"
+    [[ -z "$pg_ckpts" ]] || IFS='|' read -r ckpt_timed ckpt_requested <<< "$pg_ckpts"
+    local pg_writes_suffix
+    pg_writes_suffix=$(printf "\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s" \
+        "$io_client" "$io_client_normal" "$io_bgwriter" "$io_checkpointer" "$io_other" \
+        "$bgw_clean" "$bgw_maxwritten" "$ckpt_timed" "$ckpt_requested")
 
     # Parse disk I/O (aggregate across NVMe devices)
     local disk_section
@@ -278,14 +329,14 @@ collect_sample() {
 
     # Format output line
     local line
-    line=$(printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s" \
+    line=$(printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s%s" \
         "$now" "$block_num" "$blks_since_last" "$elapsed_since_last" "$bps" \
         "$cpu_us" "$cpu_sy" "$cpu_wa" "$cpu_id" \
         "$mem_used" "$mem_avail" "$swap_used" \
         "$arc_hit_pct" "$arc_size_mb" "$arc_target_mb" \
         "$pg_ckpt" "$pg_bufs_ckpt" "$pg_bufs_backend" \
         "$pg_blks_hit" "$pg_blks_read" "$pg_cache_hit_pct" \
-        "$disk_read_kb" "$disk_write_kb" "$pg_size_gb" "$perf_suffix")
+        "$disk_read_kb" "$disk_write_kb" "$pg_size_gb" "$perf_suffix" "$pg_writes_suffix")
 
     if [[ -n "$OUTPUT" ]]; then
         echo -e "$line" >> "$OUTPUT"

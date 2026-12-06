@@ -67,11 +67,28 @@ analyze_file() {
     local to="$4"
 
     awk -F'\t' -v from="$from" -v to="$to" -v label="$label" '
-    NR == 1 { next }  # skip header
+    BEGIN {
+        # Cumulative PostgreSQL write counters, found by header name (files from older
+        # collectors have none of them)
+        nw = split("pg_io_writes_client pg_io_writes_client_normal pg_io_writes_bgwriter pg_io_writes_checkpointer pg_io_writes_other pg_bgw_bufs_clean pg_bgw_maxwritten pg_ckpt_timed pg_ckpt_requested", wname, " ")
+    }
+    NR == 1 {
+        for (i = 1; i <= NF; i++) col[$i] = i
+        next
+    }
     {
         block = $2 + 0
         if (block < from || block > to) next
         if (block == 0) next
+
+        # Sum the increases between samples; a counter that dropped was reset (a
+        # PostgreSQL restart), so its new value is the increase since then.
+        for (w = 1; w <= nw; w++) {
+            if (!(wname[w] in col)) continue
+            v = $(col[wname[w]]) + 0
+            if (wname[w] in wprev) wsum[wname[w]] += (v >= wprev[wname[w]] ? v - wprev[wname[w]] : v)
+            wprev[wname[w]] = v
+        }
 
         n++
         bps = $5 + 0
@@ -84,12 +101,14 @@ analyze_file() {
         arc_hit += $13; arc_size += $14; arc_target += $15
         pg_cache += $21; pg_size += $24
 
-        # Perf counters (columns 25-29, may not exist)
-        if (NF >= 25 && $25 + 0 > 0) { ipc_sum += $25; ipc_n++ }
-        if (NF >= 26) stall_sum += $26
-        if (NF >= 27) cmiss_sum += $27
-        if (NF >= 28) bmiss_sum += $28
-        if (NF >= 29) l1d_sum += $29
+        # Perf counters (columns 25-29, only with --perf: the ipc column follows)
+        if ("ipc" in col) {
+            if ($25 + 0 > 0) { ipc_sum += $25; ipc_n++ }
+            stall_sum += $26
+            cmiss_sum += $27
+            bmiss_sum += $28
+            l1d_sum += $29
+        }
 
         if (n == 1) { first_block = block; first_ts = $1 }
         last_block = block; last_ts = $1
@@ -129,6 +148,24 @@ analyze_file() {
             printf "  %-25s %9.2f%%\n", "Branch miss rate", bmiss_sum/n
             printf "  %-25s %9.2f%%\n", "L1-dcache miss rate", l1d_sum/n
         }
+
+        if ("pg_io_writes_client" in col) {
+            io_total = wsum["pg_io_writes_client"] + wsum["pg_io_writes_bgwriter"] + wsum["pg_io_writes_checkpointer"] + wsum["pg_io_writes_other"]
+            printf "\n"
+            printf "  %-25s %10s %8s\n", "── relation writes ──", "blocks", "share"
+            if (io_total > 0) {
+                printf "  %-25s %10d %7.1f%%\n", "client backends", wsum["pg_io_writes_client"], wsum["pg_io_writes_client"] * 100 / io_total
+                printf "  %-25s %10d %7.1f%%\n", "  evicting (normal)", wsum["pg_io_writes_client_normal"], wsum["pg_io_writes_client_normal"] * 100 / io_total
+                printf "  %-25s %10d %7.1f%%\n", "background writer", wsum["pg_io_writes_bgwriter"], wsum["pg_io_writes_bgwriter"] * 100 / io_total
+                printf "  %-25s %10d %7.1f%%\n", "checkpointer", wsum["pg_io_writes_checkpointer"], wsum["pg_io_writes_checkpointer"] * 100 / io_total
+                printf "  %-25s %10d %7.1f%%\n", "other backends", wsum["pg_io_writes_other"], wsum["pg_io_writes_other"] * 100 / io_total
+            } else {
+                printf "  %-25s\n", "none in range"
+            }
+            printf "  %-25s %10d\n", "bgwriter rounds at max", wsum["pg_bgw_maxwritten"]
+            printf "  %-25s %10d\n", "checkpoints timed", wsum["pg_ckpt_timed"]
+            printf "  %-25s %10d\n", "checkpoints requested", wsum["pg_ckpt_requested"]
+        }
         printf "\n"
     }' "$file"
 }
@@ -152,26 +189,26 @@ compare_files() {
 
     # Process file1
     awk -F'\t' -v bs="$bucket_size" -v from="$from" -v to="$to" '
-    NR==1{next}
+    NR==1{perf=($25=="ipc"); next}
     {
         b=$2+0; if(b<from||b>to||b==0)next
         bk=int(b/bs)*bs
         bps=$5+0; if(bps>0){s[bk]+=bps; n[bk]++}
         cu[bk]+=$6; cw[bk]+=$8; ah[bk]+=$13; sw[bk]+=$12; cnt[bk]++
-        if(NF>=25 && $25+0>0){ipc[bk]+=$25; ipc_n[bk]++}
+        if(perf && $25+0>0){ipc[bk]+=$25; ipc_n[bk]++}
     }
     END{
         for(bk in cnt) printf "%d\t%.0f\t%.1f\t%.1f\t%.1f\t%.0f\t%.2f\n", bk, (n[bk]>0?s[bk]/n[bk]:0), cu[bk]/cnt[bk], cw[bk]/cnt[bk], ah[bk]/cnt[bk], sw[bk]/cnt[bk], (ipc_n[bk]>0?ipc[bk]/ipc_n[bk]:0)
     }' "$f1" | sort -t$'\t' -k1,1n > /tmp/rmc_b1.tsv
 
     awk -F'\t' -v bs="$bucket_size" -v from="$from" -v to="$to" '
-    NR==1{next}
+    NR==1{perf=($25=="ipc"); next}
     {
         b=$2+0; if(b<from||b>to||b==0)next
         bk=int(b/bs)*bs
         bps=$5+0; if(bps>0){s[bk]+=bps; n[bk]++}
         cu[bk]+=$6; cw[bk]+=$8; ah[bk]+=$13; sw[bk]+=$12; cnt[bk]++
-        if(NF>=25 && $25+0>0){ipc[bk]+=$25; ipc_n[bk]++}
+        if(perf && $25+0>0){ipc[bk]+=$25; ipc_n[bk]++}
     }
     END{
         for(bk in cnt) printf "%d\t%.0f\t%.1f\t%.1f\t%.1f\t%.0f\t%.2f\n", bk, (n[bk]>0?s[bk]/n[bk]:0), cu[bk]/cnt[bk], cw[bk]/cnt[bk], ah[bk]/cnt[bk], sw[bk]/cnt[bk], (ipc_n[bk]>0?ipc[bk]/ipc_n[bk]:0)

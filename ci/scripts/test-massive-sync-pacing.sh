@@ -11,6 +11,12 @@
 # after it is recreated (a reinstall), a context created later is registered and an unlisted
 # one never is; without processing_blocks a context with two massive stages (hivemind) is not
 # registered, with it it is; off clears every listed context's registration and no other.
+# The PostgreSQL settings switch (off in the steps above): a bad value exits 1; while HAF is
+# not live or a listed context with stages is not live the massive-sync values are set in
+# postgresql.auto.conf and loaded (an empty value is left out), also with pacing off; once
+# HAF and every such context are live they are reset; a start against a live node resets a
+# leftover and no unmanaged ALTER SYSTEM setting; HAF_MASSIVE_SYNC_PG_SETTINGS=off sets
+# nothing while in massive sync and resets a leftover.
 # Also checks that haf_base.yaml's service runs it.
 # Needs a docker daemon; skips (exit 0) with the reason when there is none.
 
@@ -61,7 +67,7 @@ pacing() {
   for kv in "$@"; do args+=(-e "$kv"); done
   docker create --name "$NAME-pacing" --network "$NAME" --init \
     -e PGHOST="$NAME" -e PGUSER=postgres -e PGDATABASE=postgres \
-    -e HAF_MASSIVE_SYNC_PACING_INTERVAL=1 "${args[@]}" \
+    -e HAF_MASSIVE_SYNC_PACING_INTERVAL=1 -e HAF_MASSIVE_SYNC_PG_SETTINGS=off "${args[@]}" \
     --entrypoint timeout "$POSTGRES_IMAGE" "$seconds" bash /massive_sync_pacing.sh >/dev/null
   docker cp "$REPO_DIR/haf/massive_sync_pacing.sh" "$NAME-pacing:/massive_sync_pacing.sh" >/dev/null
   set +e
@@ -94,7 +100,9 @@ docker exec "$NAME" sh -c '
 expect_log "is not a context name" "bad context name"
 [ "$(pacing 5 "HAF_MASSIVE_SYNC_PACING_CONTEXTS=haf_stats:0,hivemind_app")" = 1 ] || { cat "$WORK/log"; fail "a bad lead did not exit 1"; }
 expect_log "the max lead of 'haf_stats:0' must be a positive integer" "bad lead"
-echo "ok    a bad context name or lead exits 1"
+[ "$(pacing 5 "HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY=10ms';--")" = 1 ] || { cat "$WORK/log"; fail "a bad setting value did not exit 1"; }
+expect_log "HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY must match" "bad setting value"
+echo "ok    a bad context name, lead or setting value exits 1"
 
 ######### HAF without pacing #########
 
@@ -166,3 +174,70 @@ expect_log "HAF_MASSIVE_SYNC_PACING=off: cleared the registration of hivemind_ap
 registered=$(sql "SELECT string_agg(name || ':' || massive_sync_max_lead, ',' ORDER BY name) FROM hafd.contexts WHERE massive_sync_max_lead IS NOT NULL")
 [ "$registered" = "other_app:300" ] || { cat "$WORK/log"; fail "after off the registered contexts were '$registered', not only the unlisted other_app"; }
 echo "ok    HAF_MASSIVE_SYNC_PACING=off clears every listed context's registration, exits 0, and leaves unlisted ones"
+
+######### PostgreSQL settings #########
+
+# The managed parameters postgresql.auto.conf holds, as name=value.
+auto_conf() {
+  sql "SELECT COALESCE(string_agg(name || '=' || setting, ',' ORDER BY name), '') FROM pg_file_settings
+       WHERE sourcefile LIKE '%/postgresql.auto.conf'
+         AND name IN ('bgwriter_delay', 'bgwriter_lru_maxpages', 'bgwriter_lru_multiplier', 'max_wal_size',
+                      'checkpoint_timeout', 'checkpoint_completion_target')"
+}
+
+SYNC_VALUES="bgwriter_delay=10ms,bgwriter_lru_maxpages=10000,bgwriter_lru_multiplier=10,max_wal_size=64GB"
+PG_ON=HAF_MASSIVE_SYNC_PG_SETTINGS=on
+PG_CONTEXTS=HAF_MASSIVE_SYNC_PACING_CONTEXTS=haf_stats,hivemind_app,btracker_app
+
+sql "CREATE TYPE hafd.application_loop_state AS (current_stage hafd.application_stage);
+     ALTER TABLE hafd.contexts ADD COLUMN loop hafd.application_loop_state;
+     UPDATE hafd.contexts SET stages = ARRAY[('MASSIVE', 101, 10000, '1 h'), ('live', 0, 1, '3 s')]::hafd.application_stage[]
+       WHERE name = 'haf_stats';
+     CREATE TABLE instance_ready (ready boolean); INSERT INTO instance_ready VALUES (false);
+     CREATE FUNCTION hive.is_instance_ready() RETURNS boolean LANGUAGE sql AS \$\$ SELECT ready FROM instance_ready \$\$;"
+
+# Massive sync: HAF not live, haf_stats and hivemind_app before their first stage (btracker_app
+# has no stages and does not count).
+[ "$(pacing 3 HAF_MASSIVE_SYNC_PACING=off "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "switching the settings with pacing off did not keep running"; }
+[ "$(auto_conf)" = "$SYNC_VALUES" ] || { cat "$WORK/log"; fail "in massive sync postgresql.auto.conf held '$(auto_conf)', not $SYNC_VALUES"; }
+expect_log "massive sync, HAF not live, not live: haf_stats,hivemind_app: set bgwriter_delay=10ms bgwriter_lru_maxpages=10000 bgwriter_lru_multiplier=10 max_wal_size=64GB" "sync"
+loaded=$(sql "SELECT string_agg(name || '=' || setting || COALESCE(unit, ''), ',' ORDER BY name) FROM pg_settings
+              WHERE name IN ('bgwriter_delay', 'bgwriter_lru_maxpages', 'bgwriter_lru_multiplier')")
+[ "$loaded" = "bgwriter_delay=10ms,bgwriter_lru_maxpages=10000,bgwriter_lru_multiplier=10" ] ||
+  { cat "$WORK/log"; fail "the massive-sync values were not loaded: pg_settings has '$loaded'"; }
+echo "ok    while HAF or a listed context is in massive sync the values are set and loaded, also with pacing off"
+
+# HAF and haf_stats live, hivemind_app still in massive sync until it turns live mid-run.
+sql "UPDATE instance_ready SET ready = true;
+     UPDATE hafd.contexts SET loop = ROW(('live', 0, 1, '3 s')::hafd.application_stage) WHERE name = 'haf_stats';"
+(
+  sleep 3
+  sql "UPDATE hafd.contexts SET loop = ROW(('live', 0, 1, '3 s')::hafd.application_stage) WHERE name = 'hivemind_app';"
+) &
+[ "$(pacing 6 HAF_MASSIVE_SYNC_PACING=off "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "switching the settings did not keep running"; }
+wait
+expect_log "massive sync, not live: hivemind_app: set" "sync with HAF live"
+expect_log "HAF and every listed context are live: reset bgwriter_delay bgwriter_lru_maxpages bgwriter_lru_multiplier max_wal_size to the values of haf_postgresql_conf.d" "live"
+[ -z "$(auto_conf)" ] || { cat "$WORK/log"; fail "once live postgresql.auto.conf still held '$(auto_conf)'"; }
+echo "ok    once HAF and every listed context are live the values are reset"
+
+sql "ALTER SYSTEM SET bgwriter_delay = '10ms'" >/dev/null
+sql "ALTER SYSTEM SET work_mem = '65MB'" >/dev/null
+[ "$(pacing 3 HAF_MASSIVE_SYNC_PACING=off "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "a start against a live node did not keep running"; }
+expect_log "HAF and every listed context are live: reset bgwriter_delay to" "leftover"
+[ -z "$(auto_conf)" ] || { cat "$WORK/log"; fail "a start against a live node left '$(auto_conf)'"; }
+[ "$(sql "SELECT setting FROM pg_file_settings WHERE sourcefile LIKE '%/postgresql.auto.conf' AND name = 'work_mem'")" = 65MB ] ||
+  { cat "$WORK/log"; fail "a start against a live node reset the unmanaged work_mem"; }
+echo "ok    a start against a live node resets a leftover massive-sync value and no other ALTER SYSTEM setting"
+
+sql "UPDATE instance_ready SET ready = false" >/dev/null
+sql "ALTER SYSTEM SET max_wal_size = '64GB'" >/dev/null
+[ "$(pacing 3 "HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE=" "$PG_ON" "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "switching the settings did not keep running"; }
+[ "$(auto_conf)" = "bgwriter_delay=10ms,bgwriter_lru_maxpages=10000,bgwriter_lru_multiplier=10" ] ||
+  { cat "$WORK/log"; fail "with an empty max_wal_size postgresql.auto.conf held '$(auto_conf)'"; }
+echo "ok    an empty value leaves its parameter out of the massive-sync values"
+
+[ "$(pacing 3 "$PG_CONTEXTS")" = 124 ] || { cat "$WORK/log"; fail "pacing with the settings switch off did not keep running"; }
+expect_log "HAF_MASSIVE_SYNC_PG_SETTINGS=off: reset bgwriter_delay bgwriter_lru_maxpages bgwriter_lru_multiplier" "off with leftovers"
+[ -z "$(auto_conf)" ] || { cat "$WORK/log"; fail "HAF_MASSIVE_SYNC_PG_SETTINGS=off in massive sync left '$(auto_conf)'"; }
+echo "ok    HAF_MASSIVE_SYNC_PG_SETTINGS=off sets nothing during a massive sync and resets a leftover"
