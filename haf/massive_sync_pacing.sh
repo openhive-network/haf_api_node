@@ -18,9 +18,9 @@
 # exists (hive.app_clear_massive_sync_pacing).  Nothing is registered when HAF has no
 # pacing function.
 #
-# It also switches PostgreSQL's background writer and checkpoint settings: while HAF
-# is not live or a listed context that exists is not in its live stage (massive sync),
-# it sets the HAF_MASSIVE_SYNC_PG_* values with ALTER SYSTEM and reloads the
+# It also switches PostgreSQL's background writer, checkpoint and I/O worker settings:
+# while HAF is not live or a listed context that exists is not in its live stage (massive
+# sync), it sets the HAF_MASSIVE_SYNC_PG_* values with ALTER SYSTEM and reloads the
 # configuration; once HAF and every such context are live it resets them, so the
 # values of haf_postgresql_conf.d apply again.  postgresql.auto.conf is read last, so
 # it wins while they are set.  The service owns these parameters in
@@ -48,8 +48,9 @@ PG_SWITCH="${HAF_MASSIVE_SYNC_PG_SETTINGS:-on}"
 
 # parameter, its environment variable, default massive-sync value, value pattern.  The
 # defaults let the background writer clean far ahead of the backends (a round every 10ms
-# instead of 200ms, ten times the recent allocation rate) and space checkpoints out; the
-# live values come from pgtune.conf.  "-" defaults are empty: the live value stays.
+# instead of 200ms, ten times the recent allocation rate), space checkpoints out and give
+# the heap reads of the index builds more I/O workers (io_method=worker only); the live
+# values come from pgtune.conf.  "-" defaults are empty: the live value stays.
 PG_SETTINGS=(
     "bgwriter_delay HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY 10ms ^[1-9][0-9]*(ms|s)?$"
     "bgwriter_lru_maxpages HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MAXPAGES 10000 ^[0-9]+$"
@@ -57,6 +58,7 @@ PG_SETTINGS=(
     "max_wal_size HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE 64GB ^[1-9][0-9]*(kB|MB|GB|TB)?$"
     "checkpoint_timeout HAF_MASSIVE_SYNC_PG_CHECKPOINT_TIMEOUT - ^[1-9][0-9]*(s|min|h|d)?$"
     "checkpoint_completion_target HAF_MASSIVE_SYNC_PG_CHECKPOINT_COMPLETION_TARGET - ^(0(\.[0-9]+)?|1(\.0+)?)$"
+    "io_workers HAF_MASSIVE_SYNC_PG_IO_WORKERS 12 ^([1-9]|[12][0-9]|3[0-2])$"
 )
 
 PACING_FUNCTION="hive.app_set_massive_sync_pacing(hafd.context_name, integer)"
