@@ -238,8 +238,10 @@ services:
   # Registers the heavy apps' contexts for HAF massive-sync pacing as their installs
   # create them, and again after a reinstall; see haf/massive_sync_pacing.sh and
   # "Massive-sync pacing" in README.md.  With HAF_MASSIVE_SYNC_PACING=off it clears the
-  # listed contexts' registrations and exits; it exits at once when the HAF image has no
-  # pacing function.  Nothing depends on it.
+  # listed contexts' registrations.  It also switches PostgreSQL's background writer and
+  # checkpoint settings to their massive-sync values until HAF and every listed app are
+  # live ("Massive-sync PostgreSQL settings" in README.md).  It exits once it has neither
+  # to do.  Nothing depends on it.
   haf-massive-sync-pacing:
     image: ${HAF_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/haf}:${HAF_VERSION:-${HIVE_API_NODE_VERSION}}
     profiles:
@@ -257,6 +259,15 @@ services:
       HAF_MASSIVE_SYNC_PACING_LEAD: ${HAF_MASSIVE_SYNC_PACING_LEAD:-100000}
       HAF_MASSIVE_SYNC_PACING_CONTEXTS: ${HAF_MASSIVE_SYNC_PACING_CONTEXTS:-haf_stats,hafbe_app,hafbe_bal,btracker_app,reptracker_app,hivemind_app}
       HAF_MASSIVE_SYNC_PACING_INTERVAL: ${HAF_MASSIVE_SYNC_PACING_INTERVAL:-15}
+      # Massive-sync background writer and checkpoint settings; "-", not ":-": set but
+      # empty in .env keeps the parameter at its live value
+      HAF_MASSIVE_SYNC_PG_SETTINGS: ${HAF_MASSIVE_SYNC_PG_SETTINGS:-on}
+      HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY: ${HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY-10ms}
+      HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MAXPAGES: ${HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MAXPAGES-10000}
+      HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MULTIPLIER: ${HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MULTIPLIER-10}
+      HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE: ${HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE-64GB}
+      HAF_MASSIVE_SYNC_PG_CHECKPOINT_TIMEOUT: ${HAF_MASSIVE_SYNC_PG_CHECKPOINT_TIMEOUT:-}
+      HAF_MASSIVE_SYNC_PG_CHECKPOINT_COMPLETION_TARGET: ${HAF_MASSIVE_SYNC_PG_CHECKPOINT_COMPLETION_TARGET:-}
     volumes:
       - type: bind
         source: ./haf/massive_sync_pacing.sh

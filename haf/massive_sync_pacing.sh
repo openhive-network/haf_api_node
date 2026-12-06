@@ -15,20 +15,49 @@
 # an older hived would wait for it there until its max pause.
 #
 # HAF_MASSIVE_SYNC_PACING=off clears the registration of each listed context that
-# exists (hive.app_clear_massive_sync_pacing), then exits 0.  Exits 0 without
-# registering anything when HAF has no pacing function.
+# exists (hive.app_clear_massive_sync_pacing).  Nothing is registered when HAF has no
+# pacing function.
 #
-# Connection settings come from the libpq environment (PGHOST, PGUSER, ...).
+# It also switches PostgreSQL's background writer and checkpoint settings: while HAF
+# is not live or a listed context that exists is not in its live stage (massive sync),
+# it sets the HAF_MASSIVE_SYNC_PG_* values with ALTER SYSTEM and reloads the
+# configuration; once HAF and every such context are live it resets them, so the
+# values of haf_postgresql_conf.d apply again.  postgresql.auto.conf is read last, so
+# it wins while they are set.  The service owns these parameters in
+# postgresql.auto.conf: on a start against a live node, and with
+# HAF_MASSIVE_SYNC_PG_SETTINGS=off, it resets any of them found there (a leftover of a
+# stop mid-sync) and sets nothing.  An empty value leaves its parameter at the live value.
+#
+# Exits 0 once neither registering nor the settings switch has anything left to do.
+#
+# Connection settings come from the libpq environment (PGHOST, PGUSER, ...); switching
+# the settings needs a superuser.
 #   HAF_MASSIVE_SYNC_PACING           on | off
 #   HAF_MASSIVE_SYNC_PACING_LEAD      default max lead, in blocks
 #   HAF_MASSIVE_SYNC_PACING_CONTEXTS  comma-separated context[:max lead] entries
-#   HAF_MASSIVE_SYNC_PACING_INTERVAL  seconds between checks for new contexts
+#   HAF_MASSIVE_SYNC_PACING_INTERVAL  seconds between checks for new contexts and stage changes
+#   HAF_MASSIVE_SYNC_PG_SETTINGS      on | off
+#   HAF_MASSIVE_SYNC_PG_<PARAMETER>   the massive-sync value of each parameter in PG_SETTINGS below
 set -euo pipefail
 
 PACING="${HAF_MASSIVE_SYNC_PACING:-on}"
 LEAD="${HAF_MASSIVE_SYNC_PACING_LEAD:-100000}"
 CONTEXTS="${HAF_MASSIVE_SYNC_PACING_CONTEXTS:-haf_stats,hafbe_app,hafbe_bal,btracker_app,reptracker_app,hivemind_app}"
 INTERVAL="${HAF_MASSIVE_SYNC_PACING_INTERVAL:-15}"
+PG_SWITCH="${HAF_MASSIVE_SYNC_PG_SETTINGS:-on}"
+
+# parameter, its environment variable, default massive-sync value, value pattern.  The
+# defaults let the background writer clean far ahead of the backends (a round every 10ms
+# instead of 200ms, ten times the recent allocation rate) and space checkpoints out; the
+# live values come from pgtune.conf.  "-" defaults are empty: the live value stays.
+PG_SETTINGS=(
+    "bgwriter_delay HAF_MASSIVE_SYNC_PG_BGWRITER_DELAY 10ms ^[1-9][0-9]*(ms|s)?$"
+    "bgwriter_lru_maxpages HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MAXPAGES 10000 ^[0-9]+$"
+    "bgwriter_lru_multiplier HAF_MASSIVE_SYNC_PG_BGWRITER_LRU_MULTIPLIER 10 ^[0-9]+(\.[0-9]+)?$"
+    "max_wal_size HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE 64GB ^[1-9][0-9]*(kB|MB|GB|TB)?$"
+    "checkpoint_timeout HAF_MASSIVE_SYNC_PG_CHECKPOINT_TIMEOUT - ^[1-9][0-9]*(s|min|h|d)?$"
+    "checkpoint_completion_target HAF_MASSIVE_SYNC_PG_CHECKPOINT_COMPLETION_TARGET - ^(0(\.[0-9]+)?|1(\.0+)?)$"
+)
 
 PACING_FUNCTION="hive.app_set_massive_sync_pacing(hafd.context_name, integer)"
 CLEAR_FUNCTION="hive.app_clear_massive_sync_pacing(hafd.context_name)"
@@ -55,12 +84,94 @@ function_exists() {
                        ELSE to_regprocedure('$1') IS NOT NULL END"
 }
 
+# pg_settings_command SQL...: runs each statement on its own (ALTER SYSTEM cannot run in a
+# transaction block), then reloads the configuration.
+pg_settings_command() {
+    local args=() statement
+    for statement in "$@"; do args+=(--command "${statement}"); done
+    psql --no-psqlrc --quiet --tuples-only --no-align --set ON_ERROR_STOP=1 \
+        "${args[@]}" --command "SELECT pg_reload_conf()" > /dev/null
+}
+
+# reset_pg_settings WHY: resets the managed parameters postgresql.auto.conf holds.
+# Returns 1 when that fails.
+reset_pg_settings() {
+    local present statements=() name
+    present=$(query "SELECT DISTINCT name FROM pg_file_settings
+                     WHERE sourcefile LIKE '%/postgresql.auto.conf' AND name = ANY (${PG_NAME_ARRAY})
+                     ORDER BY name") || { log "$1: cannot read postgresql.auto.conf's settings, retrying in ${INTERVAL}s"; return 1; }
+    if [ -z "${present}" ]; then
+        log "$1: postgresql.auto.conf holds no massive-sync setting"
+        return 0
+    fi
+    while read -r name; do statements+=("ALTER SYSTEM RESET ${name}"); done <<< "${present}"
+    pg_settings_command "${statements[@]}" || { log "$1: resetting ${present//$'\n'/ } failed, retrying in ${INTERVAL}s"; return 1; }
+    log "$1: reset ${present//$'\n'/ } to the values of haf_postgresql_conf.d"
+}
+
+# apply_pg_settings WHY: sets the massive-sync values, resetting a parameter whose value is empty.
+apply_pg_settings() {
+    local statements=() values=() name
+    for name in "${PG_NAMES[@]}"; do
+        if [ -n "${PG_VALUE[${name}]}" ]; then
+            statements+=("ALTER SYSTEM SET ${name} = '${PG_VALUE[${name}]}'")
+            values+=("${name}=${PG_VALUE[${name}]}")
+        else
+            statements+=("ALTER SYSTEM RESET ${name}")
+        fi
+    done
+    pg_settings_command "${statements[@]}" || { log "$1: setting ${values[*]} failed, retrying in ${INTERVAL}s"; return 1; }
+    log "$1: set ${values[*]:-nothing (every value is empty)}"
+}
+
+# switch_pg_settings: applies or resets the massive-sync settings when the phase changes.
+PG_PHASE=""
+switch_pg_settings() {
+    local state ready not_live
+    state=$(query "SELECT hive.is_instance_ready(),
+                          (SELECT string_agg(name, ',' ORDER BY name) FROM hafd.contexts
+                           WHERE name::text = ANY (${CONTEXT_ARRAY}) AND stages IS NOT NULL
+                             AND ((loop).current_stage IS NULL OR ((loop).current_stage).name <> 'live'))") ||
+        { log "cannot read HAF's and the contexts' stages, retrying in ${INTERVAL}s"; return 0; }
+    IFS='|' read -r ready not_live <<< "${state}"
+    if [ "${ready}" = t ] && [ -z "${not_live}" ]; then
+        [ "${PG_PHASE}" != live ] || return 0
+        reset_pg_settings "HAF and every listed context are live" && PG_PHASE=live
+    else
+        [ "${PG_PHASE}" != sync ] || return 0
+        local why="massive sync"
+        [ "${ready}" = t ] || why="${why}, HAF not live"
+        [ -z "${not_live}" ] || why="${why}, not live: ${not_live}"
+        apply_pg_settings "${why}" && PG_PHASE=sync
+    fi
+    return 0
+}
+
 ######### Configuration #########
 
 case "${PACING}" in
     on|off) ;;
     *) die "HAF_MASSIVE_SYNC_PACING must be on or off, not '${PACING}'" ;;
 esac
+case "${PG_SWITCH}" in
+    on|off) ;;
+    *) die "HAF_MASSIVE_SYNC_PG_SETTINGS must be on or off, not '${PG_SWITCH}'" ;;
+esac
+
+# The values are interpolated into SQL, so each must match its pattern.  Set but empty
+# leaves the parameter at its live value; unset takes the default.
+declare -A PG_VALUE=()
+PG_NAMES=()
+for spec in "${PG_SETTINGS[@]}"; do
+    read -r name variable default pattern <<< "${spec}"
+    [ "${default}" != - ] || default=""
+    value="${!variable-${default}}"
+    [ -z "${value}" ] || [[ "${value}" =~ ${pattern} ]] || die "${variable} must match ${pattern}, not '${value}'"
+    PG_NAMES+=("${name}")
+    PG_VALUE[${name}]="${value}"
+done
+QUOTED_NAMES=$(printf "'%s'," "${PG_NAMES[@]}")
+PG_NAME_ARRAY="ARRAY[${QUOTED_NAMES%,}]"
 
 LEAD_PATTERN='^[1-9][0-9]{0,8}$'
 [[ "${LEAD}" =~ ${LEAD_PATTERN} ]] || die "HAF_MASSIVE_SYNC_PACING_LEAD must be a positive integer below 10^9, not '${LEAD}'"
@@ -101,75 +212,99 @@ log "HAF's database is up"
 
 # A failed query exits 1 (and the service restarts) rather than reading as "unavailable",
 # which would leave the whole replay unpaced, or a registration in place.
+REGISTER=true
 if [ "${PACING}" = off ]; then
+    REGISTER=false
     available=$(function_exists "${CLEAR_FUNCTION}") || die "cannot check for ${CLEAR_FUNCTION}, retrying after a restart"
     if [ "${available}" != t ]; then
         log "HAF_MASSIVE_SYNC_PACING=off and this HAF has no ${CLEAR_FUNCTION}, so no context can be registered: nothing to clear"
+    else
+        existing=$(query "SELECT name FROM hafd.contexts WHERE name::text = ANY (${CONTEXT_ARRAY}) ORDER BY name") ||
+            die "cannot read hafd.contexts, retrying after a restart"
+        while read -r name; do
+            [ -n "${name}" ] || continue
+            query "SELECT hive.app_clear_massive_sync_pacing('${name}')" > /dev/null ||
+                die "clearing the registration of ${name} failed, retrying after a restart"
+            log "HAF_MASSIVE_SYNC_PACING=off: cleared the registration of ${name}"
+        done <<< "${existing}"
+        log "HAF_MASSIVE_SYNC_PACING=off: no listed context is registered"
+    fi
+fi
+
+######### Off: reset the settings #########
+
+if [ "${PG_SWITCH}" = off ]; then
+    reset_pg_settings "HAF_MASSIVE_SYNC_PG_SETTINGS=off" || die "retrying after a restart"
+    if [ "${REGISTER}" = false ]; then
         exit 0
     fi
-    existing=$(query "SELECT name FROM hafd.contexts WHERE name::text = ANY (${CONTEXT_ARRAY}) ORDER BY name") ||
-        die "cannot read hafd.contexts, retrying after a restart"
-    while read -r name; do
-        [ -n "${name}" ] || continue
-        query "SELECT hive.app_clear_massive_sync_pacing('${name}')" > /dev/null ||
-            die "clearing the registration of ${name} failed, retrying after a restart"
-        log "HAF_MASSIVE_SYNC_PACING=off: cleared the registration of ${name}"
-    done <<< "${existing}"
-    log "HAF_MASSIVE_SYNC_PACING=off: no listed context is registered"
-    exit 0
 fi
 
 ######### Probe #########
 
-available=$(function_exists "${PACING_FUNCTION}") || die "cannot check for ${PACING_FUNCTION}, retrying after a restart"
-if [ "${available}" != t ]; then
-    log "unavailable: this HAF has no ${PACING_FUNCTION}, not registering any context"
-    exit 0
+if [ "${REGISTER}" = true ]; then
+    available=$(function_exists "${PACING_FUNCTION}") || die "cannot check for ${PACING_FUNCTION}, retrying after a restart"
+    if [ "${available}" != t ]; then
+        log "unavailable: this HAF has no ${PACING_FUNCTION}, not registering any context"
+        REGISTER=false
+        [ "${PG_SWITCH}" = on ] || exit 0
+    fi
+fi
+if [ "${PG_SWITCH}" = on ]; then
+    log "switching ${PG_NAMES[*]} between their massive-sync and live values"
 fi
 
 # The processing_blocks column of hive.massive_sync_contexts() comes with the hived that
 # does not pace a context restoring its indexes (haf#589).
-skips_idle=$(query "SELECT COALESCE((SELECT 'processing_blocks' = ANY (proargnames) FROM pg_proc
-                                     WHERE oid = to_regprocedure('hive.massive_sync_contexts()')::oid), false)") ||
-    die "cannot check hive.massive_sync_contexts() for processing_blocks, retrying after a restart"
-if [ "${skips_idle}" = t ]; then
-    MULTI_MASSIVE="false"
-else
-    log "this HAF's hive.massive_sync_contexts() has no processing_blocks column, so its hived would hold a context restoring its indexes until its max pause: a context with more than one massive stage is not registered"
-    MULTI_MASSIVE="(SELECT count(*) FROM unnest(stages) s WHERE s.min_head_block_distance > 0) > 1"
+if [ "${REGISTER}" = true ]; then
+    skips_idle=$(query "SELECT COALESCE((SELECT 'processing_blocks' = ANY (proargnames) FROM pg_proc
+                                         WHERE oid = to_regprocedure('hive.massive_sync_contexts()')::oid), false)") ||
+        die "cannot check hive.massive_sync_contexts() for processing_blocks, retrying after a restart"
+    if [ "${skips_idle}" = t ]; then
+        MULTI_MASSIVE="false"
+    else
+        log "this HAF's hive.massive_sync_contexts() has no processing_blocks column, so its hived would hold a context restoring its indexes until its max pause: a context with more than one massive stage is not registered"
+        MULTI_MASSIVE="(SELECT count(*) FROM unnest(stages) s WHERE s.min_head_block_distance > 0) > 1"
+    fi
+
+    descriptions=()
+    for context in "${CONTEXT_LIST[@]}"; do
+        descriptions+=("${context}:${CONTEXT_LEAD[${context}]}")
+    done
+    log "registering ${descriptions[*]} (context:max lead in blocks) as they appear"
 fi
 
-descriptions=()
-for context in "${CONTEXT_LIST[@]}"; do
-    descriptions+=("${context}:${CONTEXT_LEAD[${context}]}")
-done
-log "registering ${descriptions[*]} (context:max lead in blocks) as they appear"
-
-######### Register #########
+######### Register and switch #########
 
 declare -A REGISTERED_ID=()
 declare -A SKIPPED_ID=()
-while true; do
-    if contexts=$(query "SELECT name, id, ${MULTI_MASSIVE} FROM hafd.contexts WHERE name::text = ANY (${CONTEXT_ARRAY}) ORDER BY name"); then
-        while IFS='|' read -r name id multi_massive; do
-            [ -n "${name}" ] || continue
-            [ "${REGISTERED_ID[${name}]:-}" != "${id}" ] || continue
-            if [ "${multi_massive}" = t ]; then
-                [ "${SKIPPED_ID[${name}]:-}" = "${id}" ] ||
-                    log "not registering ${name} (context id ${id}): it has more than one massive stage and this HAF has no processing_blocks in hive.massive_sync_contexts()"
-                SKIPPED_ID[${name}]="${id}"
-                continue
-            fi
-            lead="${CONTEXT_LEAD[${name}]}"
-            if query "SELECT hive.app_set_massive_sync_pacing('${name}', ${lead})" > /dev/null; then
-                log "registered ${name} (context id ${id}) with a max lead of ${lead} blocks"
-                REGISTERED_ID[${name}]="${id}"
-            else
-                log "registering ${name} (context id ${id}) failed, retrying in ${INTERVAL}s"
-            fi
-        done <<< "${contexts}"
-    else
+register_contexts() {
+    local contexts name id multi_massive lead
+    if ! contexts=$(query "SELECT name, id, ${MULTI_MASSIVE} FROM hafd.contexts WHERE name::text = ANY (${CONTEXT_ARRAY}) ORDER BY name"); then
         log "cannot read hafd.contexts, retrying in ${INTERVAL}s"
+        return 0
     fi
+    while IFS='|' read -r name id multi_massive; do
+        [ -n "${name}" ] || continue
+        [ "${REGISTERED_ID[${name}]:-}" != "${id}" ] || continue
+        if [ "${multi_massive}" = t ]; then
+            [ "${SKIPPED_ID[${name}]:-}" = "${id}" ] ||
+                log "not registering ${name} (context id ${id}): it has more than one massive stage and this HAF has no processing_blocks in hive.massive_sync_contexts()"
+            SKIPPED_ID[${name}]="${id}"
+            continue
+        fi
+        lead="${CONTEXT_LEAD[${name}]}"
+        if query "SELECT hive.app_set_massive_sync_pacing('${name}', ${lead})" > /dev/null; then
+            log "registered ${name} (context id ${id}) with a max lead of ${lead} blocks"
+            REGISTERED_ID[${name}]="${id}"
+        else
+            log "registering ${name} (context id ${id}) failed, retrying in ${INTERVAL}s"
+        fi
+    done <<< "${contexts}"
+}
+
+while true; do
+    [ "${REGISTER}" = false ] || register_contexts
+    [ "${PG_SWITCH}" = off ] || switch_pg_settings
     sleep "${INTERVAL}"
 done
