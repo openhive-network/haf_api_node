@@ -291,8 +291,8 @@ logs that pacing is unavailable and registers nothing; the stack runs as it woul
 During a massive sync the apps dirty the shared buffers faster than PostgreSQL's background
 writer, at its live settings, cleans them, so the apps' own backends end up writing dirty pages
 out before they can reuse a buffer (`IO:DataFileWrite` waits on app sessions).  The
-`haf-massive-sync-pacing` service therefore switches the background writer and checkpoint settings
-for the sync: while HAF is not live, or any context of `HAF_MASSIVE_SYNC_PACING_CONTEXTS` that exists
+`haf-massive-sync-pacing` service therefore switches the background writer and checkpoint settings,
+and the number of I/O workers, for the sync: while HAF is not live, or any context of `HAF_MASSIVE_SYNC_PACING_CONTEXTS` that exists
 is not in its `live` stage, it sets the massive-sync values with `ALTER SYSTEM` and reloads the
 configuration (no restart: every one is reloadable).  `postgresql.auto.conf` is read after
 `haf_postgresql_conf.d`, so it wins while they are set.  Once HAF and every such context are live it
@@ -308,6 +308,7 @@ falls back into massive sync, the values are set again.  Each switch is logged w
 | `HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE` | `max_wal_size` | `64GB` | `24GB` |
 | `HAF_MASSIVE_SYNC_PG_CHECKPOINT_TIMEOUT` | `checkpoint_timeout` | empty | `60min` |
 | `HAF_MASSIVE_SYNC_PG_CHECKPOINT_COMPLETION_TARGET` | `checkpoint_completion_target` | empty | `0.9` |
+| `HAF_MASSIVE_SYNC_PG_IO_WORKERS` | `io_workers` | `12` | `3` |
 
 The defaults are chosen by reasoning and still have to be confirmed on a replay: the background
 writer runs a round every 10ms (PostgreSQL's minimum) instead of every 200ms and aims to clean ten
@@ -318,7 +319,11 @@ the WAL volume of a replay requests, at the cost of more WAL on disk and a longe
 `checkpoint_timeout` and `checkpoint_completion_target` already sit at long, spread values, so they
 are left alone unless set.  `backend_flush_after` and the `wal_writer_*` settings are not switched:
 the first makes the backends that still write wait for the writeback, the others concern WAL writes,
-not data pages.  A variable set but empty (`HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE=`) keeps its parameter
+not data pages.  `io_workers` (1 to 32) only matters with `io_method=worker`, PostgreSQL 18's
+default: the index builds of a massive sync, such as `hafd.operations`', wait on heap reads, which
+the I/O workers serve, and one such scan ran 13% faster with 12 workers than with 3 (haf's
+`src/hive_fork_manager/Readme.md`, index phase).  With another `io_method` the value is harmless.
+Its live value is PostgreSQL's default unless `pgtune.conf` sets it.  A variable set but empty (`HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE=`) keeps its parameter
 at the live value.  `scripts/replay_metrics_collector.sh` records the relation writes per backend type
 (`pg_stat_io`), the background writer and the checkpoints, and `scripts/replay_metrics_report.sh`
 shows the share of writes the client backends did, to see the effect.
