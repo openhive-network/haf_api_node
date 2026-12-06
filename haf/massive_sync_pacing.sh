@@ -112,10 +112,15 @@ reset_pg_settings() {
 }
 
 # apply_pg_settings WHY: sets the massive-sync values, resetting a parameter whose value is empty.
+# A parameter this server does not know (io_workers before PostgreSQL 18) is skipped.
 apply_pg_settings() {
-    local statements=() values=() name
+    local statements=() values=() skipped=() known name
+    known=$(query "SELECT string_agg(name, ' ') FROM pg_settings WHERE name = ANY (${PG_NAME_ARRAY})") ||
+        { log "$1: cannot read pg_settings, retrying in ${INTERVAL}s"; return 1; }
     for name in "${PG_NAMES[@]}"; do
-        if [ -n "${PG_VALUE[${name}]}" ]; then
+        if [[ " ${known} " != *" ${name} "* ]]; then
+            skipped+=("${name}")
+        elif [ -n "${PG_VALUE[${name}]}" ]; then
             statements+=("ALTER SYSTEM SET ${name} = '${PG_VALUE[${name}]}'")
             values+=("${name}=${PG_VALUE[${name}]}")
         else
@@ -123,7 +128,7 @@ apply_pg_settings() {
         fi
     done
     pg_settings_command "${statements[@]}" || { log "$1: setting ${values[*]} failed, retrying in ${INTERVAL}s"; return 1; }
-    log "$1: set ${values[*]:-nothing (every value is empty)}"
+    log "$1: set ${values[*]:-nothing (every value is empty)}${skipped[*]:+; this PostgreSQL has no ${skipped[*]}, left out}"
 }
 
 # switch_pg_settings: applies or resets the massive-sync settings when the phase changes.

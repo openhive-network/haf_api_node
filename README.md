@@ -322,7 +322,8 @@ the first makes the backends that still write wait for the writeback, the others
 not data pages.  `io_workers` (1 to 32) only matters with `io_method=worker`, PostgreSQL 18's
 default: the index builds of a massive sync, such as `hafd.operations`', wait on heap reads, which
 the I/O workers serve, and one such scan ran 13% faster with 12 workers than with 3 (haf's
-`src/hive_fork_manager/Readme.md`, index phase).  With another `io_method` the value is harmless.
+`src/hive_fork_manager/Readme.md`, index phase).  With another `io_method` the value is harmless, and PostgreSQL 17, which has no
+`io_workers`, leaves it out of the switch (the log says so).
 Its live value is PostgreSQL's default unless `pgtune.conf` sets it.  A variable set but empty (`HAF_MASSIVE_SYNC_PG_MAX_WAL_SIZE=`) keeps its parameter
 at the live value.  `scripts/replay_metrics_collector.sh` records the relation writes per backend type
 (`pg_stat_io`), the background writer and the checkpoints, and `scripts/replay_metrics_report.sh`
