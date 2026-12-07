@@ -1,3 +1,16 @@
+{{- /* An empty CADDY_TLS_CURVES leaves Caddy's own list; unset takes this default */ -}}
+{{- $curves := "x25519mlkem768 x25519 secp384r1" -}}
+{{- if has .Env "CADDY_TLS_CURVES" -}}
+  {{- $curves = strings.TrimSpace .Env.CADDY_TLS_CURVES -}}
+{{- end -}}
+# Key exchange groups offered to TLS clients, for the HTTPS sites below and the
+# PostgreSQL TLS in layer4-postgres-snippets/.
+(tls_curves) {
+{{- if ne $curves "" }}
+  curves {{ $curves }}
+{{- end }}
+}
+
 {
   order rate_limit before basicauth
 
@@ -26,12 +39,19 @@
   }
 {{ end }}
 
+  # Key type of every certificate Caddy obtains, from ACME or its internal CA. An
+  # existing certificate keeps its key until it is next renewed.
+  key_type {{ getenv "CADDY_TLS_KEY_TYPE" "p384" }}
+
   # Import Layer4 configuration for PostgreSQL TCP proxy (if postgres-public compose yaml files are included)
   import layer4-postgres-snippets/*.snippet
 }
 
-# Simple caddy config, handles SSL and forwards everything to varnish
-{$CADDY_SITES} {
+# Simple caddy config, handles SSL and forwards everything to varnish. The routes are
+# a snippet so the HTTPS and the plain-HTTP addresses of CADDY_SITES can be separate
+# site blocks: Caddy refuses a TLS connection policy (curves) in a block with an HTTP
+# address.
+(site) {
 {{/* TLS self-signed logic with backwards compatibility */}}
 {{- $newTlsVar := getenv "CADDY_TLS_SELF_SIGNED" -}}
 {{- $oldTlsVar := getenv "TLS_SELF_SIGNED_SNIPPET" -}}
@@ -356,3 +376,32 @@ Disallow: /wallet/
   # Route everything else (currently just swagger documentation)
   reverse_proxy http://swagger
 }
+
+{{- /* CADDY_SITES addresses that Caddy serves in the clear: http:// or port 80 */ -}}
+{{- $https := coll.Slice -}}
+{{- $http := coll.Slice -}}
+{{- range strings.Split "," (getenv "CADDY_SITES" (getenv "PUBLIC_HOSTNAME")) -}}
+  {{- $address := strings.TrimSpace . -}}
+  {{- if or (strings.HasPrefix "http://" $address) (strings.HasSuffix ":80" $address) -}}
+    {{- $http = $http | coll.Append $address -}}
+  {{- else if ne $address "" -}}
+    {{- $https = $https | coll.Append $address -}}
+  {{- end -}}
+{{- end }}
+{{ if gt (len $https) 0 }}
+{{ join $https ", " }} {
+  import site
+{{- if ne $curves "" }}
+
+  # Caddy merges this with a `tls` directive from snippets/*.snippet (email, dns, ca).
+  tls {
+    import tls_curves
+  }
+{{- end }}
+}
+{{ end }}
+{{- if gt (len $http) 0 }}
+{{ join $http ", " }} {
+  import site
+}
+{{ end -}}

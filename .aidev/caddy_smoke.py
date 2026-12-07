@@ -12,9 +12,18 @@ route, including that responses of 1 KB or more are compressed and smaller ones 
 not. Then does the same with `CADDY_COMPRESSION=off`, and checks nothing is compressed
 (cases prefixed `compression off: `), and with the site-wide `compression.snippet`
 that caddy/snippets/README.md used to recommend added, and checks every response is
-still encoded exactly once (cases prefixed `compression.snippet: `). Writes OUT_DIR/caddy-smoke.xml (one
-junit case per check) and each caddy's log to OUT_DIR/caddy-<variant>.log. Runs
-without a network: everything is on the loopback.
+still encoded exactly once (cases prefixed `compression.snippet: `).
+
+Then serves HTTPS with Caddy's internal CA (`tls internal`) for the CADDY_SITES forms
+.env.example documents: HTTPS only (taken from PUBLIC_HOSTNAME), HTTP and HTTPS
+mixed, and HTTP for any host. Checks the certificate's key type and which key
+exchange groups a client offering only that one group can handshake with, by default
+and with CADDY_TLS_KEY_TYPE=p256 and CADDY_TLS_CURVES empty, and that the routes give
+the same results over HTTP and HTTPS. With an operator's `tls` directive in
+snippets/tls.snippet, checks the running config still carries the key type and the
+curve list. Writes OUT_DIR/caddy-smoke.xml (one junit case per check) and each
+caddy's log to OUT_DIR/caddy-<variant>.log. Runs without a network: everything is
+on the loopback.
 
 Each stub answers with headers naming itself and the path it received, and a body
 that depends only on the path: compressible JavaScript for `*.js`, HTML otherwise,
@@ -30,12 +39,17 @@ size on the wire, is printed and recorded in the case's system-out.
 
 from __future__ import annotations
 
+import ctypes
 import gzip
 import http.client
+import json
 import os
 import re
+import shutil
 import signal
 import socket
+import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -51,6 +65,7 @@ import zstandard
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CADDY_PORT = 18080
+CADDY_TLS_PORT = 18443
 CADDY_ADMIN = "127.0.0.1:18019"
 # The template proxies POST / to http://drone:9000; the stub listens on the same port.
 JSONRPC_PORT = 9000
@@ -158,6 +173,7 @@ def point_upstreams_at_stubs(caddyfile: str) -> None:
 
 
 def caddy_env(xdg: str) -> dict[str, str]:
+    """Caddy's environment for a variant; `xdg` holds its certificates and internal CA."""
     env = dict(os.environ)
     env.update(
         {
@@ -170,6 +186,17 @@ def caddy_env(xdg: str) -> dict[str, str]:
         }
     )
     return env
+
+
+@dataclass
+class Target:
+    """The address `request` sends to: Caddy's plain-HTTP or its HTTPS one."""
+
+    scheme: str = "http"
+    context: ssl.SSLContext | None = None
+
+
+TARGET = Target()
 
 
 @dataclass
@@ -205,7 +232,12 @@ def request(
     body: bytes | None = None,
     headers: dict[str, str] | None = None,
 ) -> Response:
-    conn = http.client.HTTPConnection("localhost", CADDY_PORT, timeout=10)
+    if TARGET.scheme == "https":
+        conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+            "localhost", CADDY_TLS_PORT, timeout=10, context=TARGET.context
+        )
+    else:
+        conn = http.client.HTTPConnection("localhost", CADDY_PORT, timeout=10)
     try:
         conn.request(
             method,
@@ -224,19 +256,107 @@ def request(
     return response
 
 
-def wait_ready(caddy: subprocess.Popen[bytes]) -> None:
+def wait_ready(caddy: subprocess.Popen[bytes], scheme: str) -> None:
+    """Wait for caddy to listen on the `scheme` address; for https, to have its certificate."""
     deadline = time.monotonic() + READY_TIMEOUT_S
     while time.monotonic() < deadline:
         if caddy.poll() is not None:
             raise RuntimeError(f"caddy exited with {caddy.returncode}")
         try:
-            with socket.create_connection(("127.0.0.1", CADDY_PORT), timeout=1):
-                return
+            if scheme == "https":
+                if tls_handshake(ANY_GROUP).group:
+                    return
+            else:
+                with socket.create_connection(("127.0.0.1", CADDY_PORT), timeout=1):
+                    return
         except OSError:
-            time.sleep(0.2)
+            pass
+        time.sleep(0.2)
     raise RuntimeError(
-        f"caddy did not listen on {CADDY_PORT} within {READY_TIMEOUT_S}s"
+        f"caddy did not serve {scheme} within {READY_TIMEOUT_S}s"
     )
+
+
+# --- TLS handshakes -----------------------------------------------------------
+# Python's ssl module cannot offer a single key exchange group such as
+# X25519MLKEM768, so the handshakes go through the OpenSSL Python itself links.
+
+_SSL_CTRL_SET_TLSEXT_HOSTNAME = 55
+_SSL_CTRL_SET_GROUPS_LIST = 92
+ANY_GROUP = "X25519MLKEM768:X25519:secp384r1:prime256v1"
+
+
+def _openssl() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+    libssl, libcrypto = ctypes.CDLL("libssl.so.3"), ctypes.CDLL("libcrypto.so.3")
+    ptr, i, long = ctypes.c_void_p, ctypes.c_int, ctypes.c_long
+    for lib, name, restype, argtypes in [
+        (libssl, "TLS_client_method", ptr, []),
+        (libssl, "SSL_CTX_new", ptr, [ptr]),
+        (libssl, "SSL_CTX_ctrl", long, [ptr, i, long, ctypes.c_char_p]),
+        (libssl, "SSL_CTX_free", None, [ptr]),
+        (libssl, "SSL_new", ptr, [ptr]),
+        (libssl, "SSL_ctrl", long, [ptr, i, long, ctypes.c_char_p]),
+        (libssl, "SSL_set_fd", i, [ptr, i]),
+        (libssl, "SSL_connect", i, [ptr]),
+        (libssl, "SSL_get0_group_name", ctypes.c_char_p, [ptr]),
+        (libssl, "SSL_get1_peer_certificate", ptr, [ptr]),
+        (libssl, "SSL_free", None, [ptr]),
+        (libcrypto, "X509_get0_pubkey", ptr, [ptr]),
+        (libcrypto, "X509_free", None, [ptr]),
+        (
+            libcrypto,
+            "EVP_PKEY_get_group_name",
+            i,
+            [ptr, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)],
+        ),
+        (libcrypto, "ERR_get_error", ctypes.c_ulong, []),
+        (libcrypto, "ERR_error_string_n", None, [ctypes.c_ulong, ctypes.c_char_p, ctypes.c_size_t]),
+    ]:
+        function = getattr(lib, name)
+        function.restype, function.argtypes = restype, argtypes
+    return libssl, libcrypto
+
+
+@dataclass
+class Handshake:
+    group: str  # the negotiated key exchange group, "" if the handshake failed
+    key_group: str  # the curve of the served certificate's key
+    error: str  # OpenSSL's errors when the handshake failed
+
+
+def tls_handshake(groups: str) -> Handshake:
+    """Handshake with Caddy's HTTPS address (SNI localhost) offering only `groups`."""
+    libssl, libcrypto = _openssl()
+    ctx = libssl.SSL_CTX_new(libssl.TLS_client_method())
+    conn = None
+    try:
+        if libssl.SSL_CTX_ctrl(ctx, _SSL_CTRL_SET_GROUPS_LIST, 0, groups.encode()) != 1:
+            raise ValueError(f"{ssl.OPENSSL_VERSION} does not know the groups {groups!r}")
+        with socket.create_connection(("127.0.0.1", CADDY_TLS_PORT), timeout=10) as sock:
+            # OpenSSL needs a blocking socket; the receive timeout still bounds it.
+            sock.setblocking(True)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, struct.pack("ll", 10, 0))
+            conn = libssl.SSL_new(ctx)
+            libssl.SSL_ctrl(conn, _SSL_CTRL_SET_TLSEXT_HOSTNAME, 0, b"localhost")
+            libssl.SSL_set_fd(conn, sock.fileno())
+            if libssl.SSL_connect(conn) != 1:
+                errors = []
+                while code := libcrypto.ERR_get_error():
+                    text = ctypes.create_string_buffer(256)
+                    libcrypto.ERR_error_string_n(code, text, len(text))
+                    errors.append(text.value.decode())
+                return Handshake("", "", "; ".join(errors) or "handshake failed")
+            cert = libssl.SSL_get1_peer_certificate(conn)
+            key_group = ctypes.create_string_buffer(80)
+            libcrypto.EVP_PKEY_get_group_name(
+                libcrypto.X509_get0_pubkey(cert), key_group, len(key_group), None
+            )
+            libcrypto.X509_free(cert)
+            return Handshake(libssl.SSL_get0_group_name(conn).decode(), key_group.value.decode(), "")
+    finally:
+        if conn:
+            libssl.SSL_free(conn)
+        libssl.SSL_CTX_free(ctx)
 
 
 # --- checks -----------------------------------------------------------------
@@ -391,6 +511,73 @@ def check_not_compressed(stub: str, path: str) -> Callable[[], str]:
 
 def upstream_path(path: str) -> str:
     return "/" if path == "POST /" else path
+
+
+def check_key(curve: str) -> Callable[[], str]:
+    """The certificate Caddy serves over HTTPS has a key on `curve` (OpenSSL's name)."""
+
+    def check() -> str:
+        handshake = tls_handshake(ANY_GROUP)
+        assert handshake.group, f"handshake failed: {handshake.error}"
+        assert handshake.key_group == curve, f"certificate key on {handshake.key_group!r}"
+        return f"certificate key on {handshake.key_group}"
+
+    return check
+
+
+def check_group_accepted(group: str) -> Callable[[], str]:
+    """A client offering only the key exchange group `group` completes the handshake."""
+
+    # OpenSSL names the negotiated P-256 group by its TLS name.
+    negotiated = {"prime256v1": "secp256r1"}.get(group, group)
+
+    def check() -> str:
+        handshake = tls_handshake(group)
+        assert handshake.group.lower() == negotiated.lower(), (
+            f"negotiated {handshake.group!r}: {handshake.error}"
+        )
+        return f"{group} only: negotiated {handshake.group}"
+
+    return check
+
+
+def check_group_refused(group: str) -> Callable[[], str]:
+    """A client offering only the key exchange group `group` gets a handshake failure alert."""
+
+    def check() -> str:
+        handshake = tls_handshake(group)
+        assert not handshake.group, f"negotiated {handshake.group!r}"
+        assert "handshake failure" in handshake.error, handshake.error
+        return f"{group} only: {handshake.error}"
+
+    return check
+
+
+def check_tls_config(key_type: str, curves: list[str], ca: str) -> Callable[[], str]:
+    """Caddy's running config: every certificate policy has `key_type`, the HTTPS
+    server offers `curves` and has its issuer from `ca`, and the HTTP server has no TLS."""
+
+    def check() -> str:
+        conn = http.client.HTTPConnection(CADDY_ADMIN, timeout=10)
+        try:
+            conn.request("GET", "/config/apps")
+            apps = json.loads(conn.getresponse().read())
+        finally:
+            conn.close()
+        policies = apps["tls"]["automation"]["policies"]
+        assert all(policy.get("key_type") == key_type for policy in policies), policies
+        issuers = [i for policy in policies for i in policy.get("issuers", [])]
+        assert any(i.get("ca") == ca for i in issuers), issuers
+        servers = {
+            tuple(server["listen"]): server.get("tls_connection_policies")
+            for server in apps["http"]["servers"].values()
+        }
+        https_policies = servers[(f":{CADDY_TLS_PORT}",)]
+        assert https_policies[0]["curves"] == curves, https_policies
+        assert servers[(f":{CADDY_PORT}",)] is None, servers
+        return f"key_type {key_type}, curves {curves}, issuers {issuers}"
+
+    return check
 
 
 BLOG_JS = "/blog/_next/static/chunks/9007-053f889d0a75a024.js"
@@ -571,17 +758,91 @@ SNIPPET_CHECKS: list[tuple[str, Callable[[], str]]] = [
     ),
 ]
 
-# (name prefix, environment overrides, snippet files to add to caddy/snippets, checks)
+DEFAULT_CURVES = ["x25519mlkem768", "x25519", "secp384r1"]
+
+TLS_CHECKS: list[tuple[str, Callable[[], str]]] = [
+    ("certificate key is P-384", check_key("secp384r1")),
+    ("prime256v1-only client refused", check_group_refused("prime256v1")),
+    ("X25519MLKEM768-only client accepted", check_group_accepted("X25519MLKEM768")),
+    ("X25519-only client accepted", check_group_accepted("X25519")),
+    ("secp384r1-only client accepted", check_group_accepted("secp384r1")),
+]
+
+P256_CHECKS: list[tuple[str, Callable[[], str]]] = [
+    ("certificate key is P-256", check_key("prime256v1")),
+    ("prime256v1-only client accepted", check_group_accepted("prime256v1")),
+]
+
+HTTPS_SITE = f"https://localhost:{CADDY_TLS_PORT}"
+MIXED_SITES = {
+    "CADDY_SITES": f"http://localhost:{CADDY_PORT}, {HTTPS_SITE}",
+    "CADDY_TLS_SELF_SIGNED": "true",
+}
+ACME_CA = "https://acme.invalid/directory"
+# An operator's own `tls` directive (caddy/snippets/README.md); its CA is never reached.
+TLS_SNIPPET = f"""tls admin@example.test {{
+  ca {ACME_CA}
+}}
+"""
+
+# (name prefix, environment overrides, snippet files to add to caddy/snippets,
+#  the address the checks request: "http" or "https", checks)
 VARIANTS: list[
-    tuple[str, dict[str, str], dict[str, str], list[tuple[str, Callable[[], str]]]]
+    tuple[
+        str, dict[str, str], dict[str, str], str, list[tuple[str, Callable[[], str]]]
+    ]
 ] = [
-    ("", {}, {}, CHECKS),
-    ("compression off: ", {"CADDY_COMPRESSION": "off"}, {}, OFF_CHECKS),
+    ("", {}, {}, "http", CHECKS),
+    ("compression off: ", {"CADDY_COMPRESSION": "off"}, {}, "http", OFF_CHECKS),
     (
         "compression.snippet: ",
         {},
         {"compression.snippet": COMPRESSION_SNIPPET},
+        "http",
         SNIPPET_CHECKS,
+    ),
+    (
+        "https only: ",
+        {
+            "CADDY_SITES": "",
+            "PUBLIC_HOSTNAME": f"localhost:{CADDY_TLS_PORT}",
+            "CADDY_TLS_SELF_SIGNED": "true",
+        },
+        {},
+        "https",
+        TLS_CHECKS,
+    ),
+    ("mixed http: ", MIXED_SITES, {}, "http", CHECKS),
+    ("mixed https: ", MIXED_SITES, {}, "https", TLS_CHECKS + CHECKS),
+    (
+        "http any host: ",
+        {"CADDY_SITES": f"http://:{CADDY_PORT}", "CADDY_TLS_SELF_SIGNED": "true"},
+        {},
+        "http",
+        CHECKS,
+    ),
+    (
+        "p256 and caddy's curves: ",
+        {
+            "CADDY_SITES": HTTPS_SITE,
+            "CADDY_TLS_SELF_SIGNED": "true",
+            "CADDY_TLS_KEY_TYPE": "p256",
+            "CADDY_TLS_CURVES": "",
+        },
+        {},
+        "https",
+        P256_CHECKS,
+    ),
+    (
+        "tls.snippet: ",
+        {"CADDY_SITES": f"http://localhost:{CADDY_PORT}, https://api.example.test:{CADDY_TLS_PORT}"},
+        {"tls.snippet": TLS_SNIPPET},
+        "http",
+        [
+            ("config keeps key type and curves", check_tls_config("p384", DEFAULT_CURVES, ACME_CA)),
+            ("rest api via varnish", check_rest_api),
+            ("fallback to swagger", check_proxied("swagger", "/")),
+        ],
     ),
 ]
 
@@ -633,12 +894,17 @@ def run_variant(
     prefix: str,
     env_overrides: dict[str, str],
     snippets: dict[str, str],
+    scheme: str,
     checks: list[tuple[str, Callable[[], str]]],
 ) -> list[tuple[str, float, str, str | None]]:
-    """Render the template under `env_overrides` with `snippets` added, start caddy on it, and run `checks`."""
-    label = prefix.rstrip(": ").replace(" ", "-") or "default"
+    """Render the template under `env_overrides` with `snippets` added, start caddy on it,
+    and run `checks` against its `scheme` address."""
+    label = re.sub(r"[^a-z0-9]+", "-", prefix.lower()).strip("-") or "default"
     conf = os.path.join(out_dir, f"caddy-smoke-etc-{label}")
-    env = {**caddy_env(os.path.join(out_dir, "caddy-smoke-xdg")), **env_overrides}
+    # Fresh per variant: a certificate left by another variant would keep its key type.
+    xdg = os.path.join(out_dir, f"caddy-smoke-xdg-{label}")
+    shutil.rmtree(xdg, ignore_errors=True)
+    env = {**caddy_env(xdg), **env_overrides}
     caddy = None
     try:
         subprocess.run(
@@ -659,7 +925,15 @@ def run_variant(
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
-        wait_ready(caddy)
+        wait_ready(caddy, scheme)
+        TARGET.scheme = scheme
+        TARGET.context = None
+        if scheme == "https":
+            TARGET.context = ssl.create_default_context(
+                cafile=os.path.join(
+                    xdg, "data", "caddy", "pki", "authorities", "local", "root.crt"
+                )
+            )
         return run_checks(checks, prefix)
     except Exception:  # noqa: BLE001 - a setup failure is reported as one failing case
         failure = traceback.format_exc()
@@ -679,8 +953,8 @@ def main(out_dir: str) -> int:
     os.makedirs(out_dir, exist_ok=True)
     start_stubs()
     results = []
-    for prefix, env_overrides, snippets, checks in VARIANTS:
-        results += run_variant(out_dir, prefix, env_overrides, snippets, checks)
+    for prefix, env_overrides, snippets, scheme, checks in VARIANTS:
+        results += run_variant(out_dir, prefix, env_overrides, snippets, scheme, checks)
     write_junit(os.path.join(out_dir, "caddy-smoke.xml"), results)
     return 1 if any(result[3] is not None for result in results) else 0
 
