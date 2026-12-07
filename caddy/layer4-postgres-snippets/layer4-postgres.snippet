@@ -8,6 +8,7 @@ layer4 {
 			tls {
 				connection_policy {
 					alpn postgresql
+					import tls_curves
 				}
 			}
 			# Proxy to pgbouncer-public service

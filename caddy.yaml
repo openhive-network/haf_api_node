@@ -22,6 +22,9 @@ services:
       # TLS configuration (new vars with backwards compatibility for old vars)
       CADDY_TLS_SELF_SIGNED: ${CADDY_TLS_SELF_SIGNED:-}
       TLS_SELF_SIGNED_SNIPPET: ${TLS_SELF_SIGNED_SNIPPET:-}
+      # Certificate key type, and TLS key exchange groups (set empty for Caddy's own list)
+      CADDY_TLS_KEY_TYPE: ${CADDY_TLS_KEY_TYPE:-p384}
+      CADDY_TLS_CURVES: ${CADDY_TLS_CURVES-x25519mlkem768 x25519 secp384r1}
       # Admin access restriction (new vars with backwards compatibility for old vars)
       CADDY_ADMIN_LOCAL_ONLY: ${CADDY_ADMIN_LOCAL_ONLY:-}
       LOCAL_ADMIN_ONLY_SNIPPET: ${LOCAL_ADMIN_ONLY_SNIPPET:-}

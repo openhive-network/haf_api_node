@@ -19,6 +19,30 @@ tls my@email.address {
 }
 ```
 
+### Key type and key exchange
+
+Caddy issues certificates with a P-384 key (`CADDY_TLS_KEY_TYPE=p384`), and HTTPS
+accepts only the key exchange groups `x25519mlkem768 x25519 secp384r1`
+(`CADDY_TLS_CURVES`), so a client offering only P-256 is refused.  Both are set
+in `.env`; `CADDY_TLS_CURVES=` (empty) accepts Caddy's own default list instead.
+They apply alongside a `tls` directive in a snippet here, so such a snippet
+needs neither `key_type` nor `curves`.  If it does have `curves`, its list must
+be the same as `CADDY_TLS_CURVES` (or set `CADDY_TLS_CURVES=` to use the
+snippet's), and it only works when `CADDY_SITES` has no `http://` address.
+The plain-HTTP addresses in `CADDY_SITES` are served without TLS settings, as
+before.
+
+A certificate Caddy already holds keeps its old key until it is next renewed
+(about 30 days before it expires); restarting or reloading Caddy does not
+re-key it.  To re-key at once, delete the certificate from the `caddy_data`
+volume and restart Caddy.  HTTPS has no certificate until the new one is
+issued, which normally takes seconds, and each re-issue counts against
+LetsEncrypt's rate limits:
+```bash
+docker compose exec caddy sh -c 'rm -rf /data/caddy/certificates/*/your.hostname.com'
+docker compose restart caddy
+```
+
 ## Restrict access to the admin endpoints
 
 By default, admin endpoints are restricted to localhost and the Docker host.

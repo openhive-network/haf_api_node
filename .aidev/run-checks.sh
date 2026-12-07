@@ -73,6 +73,9 @@ CADDY_VARIANTS=(
     "no-limits CADDY_SITES=api.example.test CADDY_RATE_LIMIT_ENABLED=false CADDY_ADMIN_LOCAL_ONLY=false CADDY_TRUSTED_PROXIES= CADDY_COMPRESSION=off"
     "legacy-snippet-vars CADDY_SITES=api.example.test TLS_SELF_SIGNED_SNIPPET=caddy/self-signed.snippet LOCAL_ADMIN_ONLY_SNIPPET=caddy/local-admin-only.snippet"
     "postgres-public CADDY_SITES=api.example.test"
+    "mixed-http-https CADDY_SITES=http://api.example.test,https://api.example.test"
+    "http-any-host CADDY_SITES=http://"
+    "p256-caddy-curves CADDY_SITES=api.example.test,http://www.example.test CADDY_TLS_KEY_TYPE=p256 CADDY_TLS_CURVES="
 )
 
 caddy_validate() {
