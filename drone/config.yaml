@@ -179,6 +179,9 @@ ttls:
   lite.get_ranked_posts: 60
   search-api: NO_CACHE
   search-api.find_text: 30
+  search-api.find_text_v2: 30
+  search-api.find_similar: 30
+  search-api.find_similar_v2: 30
 
 # how long to wait for the backend to respond before giving up
 timeouts:
@@ -213,9 +216,17 @@ equivalent_methods:
     - appbase.source_api.source_method
   # search-api is the only hyphenated namespace; accept the underscore form
   # (search_api.find_text) clients write against the OpenAPI doc and route it
-  # through to the canonical hyphenated dispatch.
+  # through to the canonical hyphenated dispatch.  Without an entry here the
+  # underscore form falls through to hived, so this list must grow with
+  # hivemind's search-api methods (add the matching ttl above too).
   search-api.find_text:
     - appbase.search_api.find_text
+  search-api.find_text_v2:
+    - appbase.search_api.find_text_v2
+  search-api.find_similar:
+    - appbase.search_api.find_similar
+  search-api.find_similar_v2:
+    - appbase.search_api.find_similar_v2
   # these are similar, but the block_api version wraps the result in an extra block{}
   #block_api.get_block:
   #  - appbase.condenser_api.get_block
