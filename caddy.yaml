@@ -30,7 +30,7 @@ services:
       LOCAL_ADMIN_ONLY_SNIPPET: ${LOCAL_ADMIN_ONLY_SNIPPET:-}
       CADDY_ADMIN_ALLOWED_IPS: ${CADDY_ADMIN_ALLOWED_IPS:-}
       # Trusted proxies for X-Forwarded-For
-      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-private_ranges}
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES-private_ranges}
       # PROXY protocol: CIDR(s) allowed to send the PROXY protocol header (empty = disabled)
       CADDY_PROXY_PROTOCOL_ALLOW: ${CADDY_PROXY_PROTOCOL_ALLOW:-}
       # Rate limiting

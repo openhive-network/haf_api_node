@@ -17,7 +17,8 @@ still encoded exactly once (cases prefixed `compression.snippet: `).
 Checks the client address upstreams receive: with the default CADDY_TRUSTED_PROXIES
 (private_ranges, which trusts the test client) an X-Forwarded-For the client sends
 reaches the upstream as the one X-Forwarded-For and X-Real-IP value; with a list that
-excludes the loopback (cases prefixed `untrusted peer: `) the upstream gets only the
+excludes the loopback (cases prefixed `untrusted peer: `), and with it set empty to
+trust no proxy (cases prefixed `no trusted proxies: `), the upstream gets only the
 client's own address.
 
 Then serves HTTPS with Caddy's internal CA (`tls internal`) for the CADDY_SITES forms
@@ -905,6 +906,13 @@ VARIANTS: list[
     (
         "untrusted peer: ",
         {"CADDY_TRUSTED_PROXIES": "192.0.2.0/24"},
+        {},
+        "http",
+        client_address_checks(peer_trusted=False),
+    ),
+    (
+        "no trusted proxies: ",
+        {"CADDY_TRUSTED_PROXIES": ""},
         {},
         "http",
         client_address_checks(peer_trusted=False),
