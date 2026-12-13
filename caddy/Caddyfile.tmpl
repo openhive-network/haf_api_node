@@ -28,7 +28,11 @@
 {
   order rate_limit before basicauth
 
-{{ $trustedProxies := getenv "CADDY_TRUSTED_PROXIES" "private_ranges" -}}
+{{/* An empty CADDY_TRUSTED_PROXIES trusts no proxy; unset takes private_ranges */ -}}
+{{ $trustedProxies := "private_ranges" -}}
+{{ if has .Env "CADDY_TRUSTED_PROXIES" -}}
+  {{ $trustedProxies = strings.TrimSpace .Env.CADDY_TRUSTED_PROXIES -}}
+{{ end -}}
 {{ $proxyProtocolAllow := getenv "CADDY_PROXY_PROTOCOL_ALLOW" "" -}}
 {{ if or (ne $trustedProxies "") (ne $proxyProtocolAllow "") }}
   servers {
