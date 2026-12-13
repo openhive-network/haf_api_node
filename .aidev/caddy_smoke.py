@@ -14,6 +14,12 @@ not. Then does the same with `CADDY_COMPRESSION=off`, and checks nothing is comp
 that caddy/snippets/README.md used to recommend added, and checks every response is
 still encoded exactly once (cases prefixed `compression.snippet: `).
 
+Checks the client address upstreams receive: with the default CADDY_TRUSTED_PROXIES
+(private_ranges, which trusts the test client) an X-Forwarded-For the client sends
+reaches the upstream as the one X-Forwarded-For and X-Real-IP value; with a list that
+excludes the loopback (cases prefixed `untrusted peer: `) the upstream gets only the
+client's own address.
+
 Then serves HTTPS with Caddy's internal CA (`tls internal`) for the CADDY_SITES forms
 .env.example documents: HTTPS only (taken from PUBLIC_HOSTNAME), HTTP and HTTPS
 mixed, and HTTP for any host. Checks the certificate's key type and which key
@@ -25,7 +31,8 @@ curve list. Writes OUT_DIR/caddy-smoke.xml (one junit case per check) and each
 caddy's log to OUT_DIR/caddy-<variant>.log. Runs without a network: everything is
 on the loopback.
 
-Each stub answers with headers naming itself and the path it received, and a body
+Each stub answers with headers naming itself, the path it received and the
+X-Forwarded-For and X-Real-IP lines it received, and a body
 that depends only on the path: compressible JavaScript for `*.js`, HTML otherwise,
 JSON for the API stubs (a few bytes of it for `/hafah-api/small`).
 `/blog/precompressed.js` and `/hafah-api/precompressed` come back already
@@ -82,6 +89,7 @@ UPSTREAMS = {
 }
 
 PRECOMPRESSED_PATHS = ("/blog/precompressed.js", "/hafah-api/precompressed")
+REST_API = "/hafah-api/version"
 # Below the template's `minimum_length 1024`.
 SMALL_PATH = "/hafah-api/small"
 
@@ -131,6 +139,12 @@ def make_stub(name: str) -> type[BaseHTTPRequestHandler]:
             self.send_header(
                 "X-Stub-Accept-Encoding", self.headers.get("Accept-Encoding", "")
             )
+            # Every header line received, so a second line shows up as " | ".
+            for field_name in ("X-Forwarded-For", "X-Real-IP"):
+                self.send_header(
+                    f"X-Stub-{field_name}",
+                    " | ".join(self.headers.get_all(field_name) or []),
+                )
             if self.path in PRECOMPRESSED_PATHS:
                 body = gzip.compress(body)
                 self.send_header("Content-Encoding", "gzip")
@@ -205,6 +219,8 @@ class Response:
     headers: dict[str, str]
     wire: bytes
     body: bytes = field(default=b"")
+    # The address the request left from: the peer Caddy saw.
+    peer: str = ""
 
     @property
     def encoding(self) -> str:
@@ -245,10 +261,11 @@ def request(
             body=body,
             headers={"Accept-Encoding": ACCEPT_ENCODING, **(headers or {})},
         )
+        peer = conn.sock.getsockname()[0]
         raw = conn.getresponse()
         wire = raw.read()
         response = Response(
-            raw.status, {k.lower(): v for k, v in raw.getheaders()}, wire
+            raw.status, {k.lower(): v for k, v in raw.getheaders()}, wire, peer=peer
         )
     finally:
         conn.close()
@@ -513,6 +530,79 @@ def upstream_path(path: str) -> str:
     return "/" if path == "POST /" else path
 
 
+FORGED = "203.0.113.9"
+# The peer the forged address claims to have relayed for: private_ranges trusts it.
+TRUSTED_HOP = "10.0.0.5"
+HAF_FYP_API = "/haf-fyp-api/v1/feed"
+
+
+def check_client_address(
+    route: str, sent: str | None, client: str | None
+) -> Callable[[], str]:
+    """`route` ("POST /" or a GET path) sent with `X-Forwarded-For: sent` (none if
+    None) reaches the upstream with X-Forwarded-For and X-Real-IP each one line of
+    exactly `client`, or of the peer's own address if `client` is None."""
+
+    def check() -> str:
+        headers = {} if sent is None else {"X-Forwarded-For": sent}
+        if route == "POST /":
+            response = request(
+                "POST",
+                "/",
+                body=JSONRPC_PAYLOAD,
+                headers={"Content-Type": "application/json", **headers},
+            )
+        else:
+            response = request("GET", route, headers=headers)
+        assert response.status == 200, f"status {response.status}"
+        expected = client or response.peer
+        received = {
+            name: response.headers.get(f"x-stub-{name.lower()}")
+            for name in ("X-Forwarded-For", "X-Real-IP")
+        }
+        assert received == {"X-Forwarded-For": expected, "X-Real-IP": expected}, (
+            f"sent X-Forwarded-For {sent!r} from {response.peer}; upstream "
+            f"{response.headers.get('x-stub')!r} received {received}, expected {expected!r}"
+        )
+        return f"{route} sent {sent!r} from {response.peer}: upstream received {received}"
+
+    return check
+
+
+def client_address_checks(peer_trusted: bool) -> list[tuple[str, Callable[[], str]]]:
+    """Upstreams get the client Caddy determined: a trusted peer's forwarded client,
+    otherwise the peer itself, whatever X-Forwarded-For the caller sent."""
+    checks = []
+    for label, route in (("rest api", REST_API), ("json-rpc", "POST /"), ("haf_fyp api", HAF_FYP_API)):
+        checks += [
+            (f"{label}: no X-Forwarded-For gives the peer", check_client_address(route, None, None)),
+            (
+                f"{label}: X-Forwarded-For from {'a trusted' if peer_trusted else 'an untrusted'} peer "
+                f"{'honoured' if peer_trusted else 'discarded'}",
+                check_client_address(route, FORGED, FORGED if peer_trusted else None),
+            ),
+        ]
+    if peer_trusted:
+        checks += [
+            (
+                "rest api: client forwarded through two trusted hops",
+                check_client_address(REST_API, f"{FORGED}, {TRUSTED_HOP}", FORGED),
+            ),
+            (
+                "json-rpc: forged entry left of the client dropped",
+                check_client_address("POST /", f"198.51.100.7, {FORGED}", FORGED),
+            ),
+            ("blog: forwarded client honoured", check_client_address("/blog", FORGED, FORGED)),
+            ("swagger: forwarded client honoured", check_client_address("/", FORGED, FORGED)),
+        ]
+    else:
+        checks += [
+            ("blog: forged X-Forwarded-For discarded", check_client_address("/blog", FORGED, None)),
+            ("swagger: forged X-Forwarded-For discarded", check_client_address("/", FORGED, None)),
+        ]
+    return checks
+
+
 def check_key(curve: str) -> Callable[[], str]:
     """The certificate Caddy serves over HTTPS has a key on `curve` (OpenSSL's name)."""
 
@@ -581,7 +671,6 @@ def check_tls_config(key_type: str, curves: list[str], ca: str) -> Callable[[], 
 
 
 BLOG_JS = "/blog/_next/static/chunks/9007-053f889d0a75a024.js"
-REST_API = "/hafah-api/version"
 
 
 CHECKS: list[tuple[str, Callable[[], str]]] = [
@@ -671,6 +760,7 @@ CHECKS: list[tuple[str, Callable[[], str]]] = [
         "rest api under 1 KB not compressed",
         check_not_compressed("varnish", SMALL_PATH),
     ),
+    *client_address_checks(peer_trusted=True),
 ]
 
 OFF_CHECKS: list[tuple[str, Callable[[], str]]] = [
@@ -811,6 +901,13 @@ VARIANTS: list[
         {},
         "https",
         TLS_CHECKS,
+    ),
+    (
+        "untrusted peer: ",
+        {"CADDY_TRUSTED_PROXIES": "192.0.2.0/24"},
+        {},
+        "http",
+        client_address_checks(peer_trusted=False),
     ),
     ("mixed http: ", MIXED_SITES, {}, "http", CHECKS),
     ("mixed https: ", MIXED_SITES, {}, "https", TLS_CHECKS + CHECKS),

@@ -43,6 +43,24 @@ docker compose exec caddy sh -c 'rm -rf /data/caddy/certificates/*/your.hostname
 docker compose restart caddy
 ```
 
+## Client address sent to upstreams
+
+Every upstream Caddy proxies to receives `X-Forwarded-For` and `X-Real-IP` set to
+exactly the client address Caddy determined (`{client_ip}`), so an upstream may
+read the left-most `X-Forwarded-For` entry and needs no trusted-proxy list of its
+own.  To have Caddy honour the client address that an external relay or CDN in
+front of it forwards, add the relay's egress addresses to `CADDY_TRUSTED_PROXIES`
+in `.env` (Cloudflare appends to the header the client sent, so its ranges belong
+there when it is in front of Caddy); from any other peer, the header is discarded.
+
+A `reverse_proxy` you add in a snippet here gets the same headers only if it
+imports the shared rule:
+```
+reverse_proxy http://my-app:8080 {
+  import client_address
+}
+```
+
 ## Restrict access to the admin endpoints
 
 By default, admin endpoints are restricted to localhost and the Docker host.

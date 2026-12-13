@@ -11,6 +11,20 @@
 {{- end }}
 }
 
+# Imported by every reverse_proxy below. Upstreams may read the left-most
+# X-Forwarded-For entry (or X-Real-IP): it is the client as Caddy determined it,
+# {client_ip}, so a header sent by an untrusted caller never reaches them and no
+# upstream needs a trusted-proxy list of its own. client_forwarded_for alone is
+# for a block that sets X-Real-IP itself: a second header_up of one field sends
+# both values.
+(client_forwarded_for) {
+  header_up X-Forwarded-For {client_ip}
+}
+(client_address) {
+  import client_forwarded_for
+  header_up X-Real-IP {client_ip}
+}
+
 {
   order rate_limit before basicauth
 
@@ -23,6 +37,8 @@
     # Read X-Forwarded-For right to left and stop at the first untrusted address.
     # Without this Caddy takes the leftmost entry, which the client controls (Cloudflare
     # and most proxies append to the header the client sent), so client_ip is spoofable.
+    # Upstreams get only that address (the client_address snippet above), so a relay
+    # whose forwarded client address should be honoured belongs in this list.
     trusted_proxies_strict
 {{- end }}
 {{- if ne $proxyProtocolAllow "" }}
@@ -179,6 +195,7 @@ Disallow: /wallet/
   handle @admin_grafana {
     import admin-snippets/*.snippet
     reverse_proxy http://grafana:3000 {
+      import client_address
       # Strip the basicauth Authorization header that the password-for-admin
       # snippet just consumed. Grafana's auth precedence puts Basic ahead of
       # session cookies, so a Caddy-only credential leaks through and fails
@@ -199,6 +216,7 @@ Disallow: /wallet/
     redir /pgadmin /admin/pgadmin/
     handle_path /pgadmin/* {
       reverse_proxy http://pgadmin {
+        import client_address
         header_up X-Script-Name "/admin/pgadmin"
       }
     }
@@ -207,14 +225,18 @@ Disallow: /wallet/
     redir /pghero /admin/pghero/
     handle_path /pghero/* {
       rewrite * /admin/pghero{uri}
-      reverse_proxy http://pghero:8080
+      reverse_proxy http://pghero:8080 {
+        import client_address
+      }
     }
 
     # Route /admin/haproxy to haproxy's stats page
     redir /haproxy /admin/haproxy/
     handle_path /haproxy/* {
       rewrite * /admin/haproxy{uri}
-      reverse_proxy http://haproxy:8000
+      reverse_proxy http://haproxy:8000 {
+        import client_address
+      }
     }
 
     redir /pgbadger /admin/pgbadger/
@@ -233,13 +255,17 @@ Disallow: /wallet/
     redir /dozzle /admin/dozzle/
     handle_path /dozzle/* {
       rewrite * /admin/dozzle{uri}
-      reverse_proxy http://dozzle:8080
+      reverse_proxy http://dozzle:8080 {
+        import client_address
+      }
     }
 
     # Route /admin/versions to the version display app
     redir /versions /admin/versions/
     handle_path /versions/* {
-      reverse_proxy http://version-display
+      reverse_proxy http://version-display {
+        import client_address
+      }
     }
 
     root * /etc/caddy/admin_html
@@ -247,24 +273,36 @@ Disallow: /wallet/
   }
 
   handle /explorer {
-      reverse_proxy http://block-explorer-ui
+      reverse_proxy http://block-explorer-ui {
+        import client_address
+      }
   }
   handle /explorer/* {
-      reverse_proxy http://block-explorer-ui
+      reverse_proxy http://block-explorer-ui {
+        import client_address
+      }
   }
 
   handle /blog {
-      reverse_proxy http://denser-blog
+      reverse_proxy http://denser-blog {
+        import client_address
+      }
   }
   handle /blog/* {
-      reverse_proxy http://denser-blog
+      reverse_proxy http://denser-blog {
+        import client_address
+      }
   }
 
   handle /wallet {
-      reverse_proxy http://denser-wallet
+      reverse_proxy http://denser-wallet {
+        import client_address
+      }
   }
   handle /wallet/* {
-      reverse_proxy http://denser-wallet
+      reverse_proxy http://denser-wallet {
+        import client_address
+      }
   }
 
   # Route all POST calls to the root URL to drone (assume they're old-style JSON-RPC calls)
@@ -281,6 +319,7 @@ Disallow: /wallet/
       Access-Control-Max-Age "3600"
     }
     reverse_proxy http://drone:9000 {
+      import client_address
       # Retry once on transient errors. Drone reaps idle keepalive connections
       # before Caddy's pool notices, so a low-traffic standby occasionally hits
       # "use of closed network connection" on the first attempt; the retry
@@ -314,7 +353,7 @@ Disallow: /wallet/
     +Vary "Origin"
   }
 
-  # haf_fyp has its own handler because of the X-Real-IP line below; everything else is
+  # haf_fyp has its own handler for its own X-Real-IP line below; everything else is
   # a copy of the @rest_apis handler, so keep them in step.
   @haf_fyp_apis {
     path /haf-fyp-api/* /haf-fyp-admin/*
@@ -329,10 +368,10 @@ Disallow: /wallet/
       Access-Control-Max-Age "3600"
     }
     reverse_proxy http://varnish {
-      # haf_fyp rate-limits per client and reads only X-Real-IP (X-Forwarded-For is
-      # client-controllable). header_up replaces any client-supplied value. {client_ip},
-      # not {remote_host}, so it still works when Caddy sits behind another trusted
-      # proxy. The app must list this edge in HAF_FYP_TRUSTED_PROXY_IPS to use it.
+      # haf_fyp rate-limits per client and reads only X-Real-IP; set to {client_ip}
+      # as client_address does elsewhere. The app must list this edge in
+      # HAF_FYP_TRUSTED_PROXY_IPS to use it.
+      import client_forwarded_for
       header_up X-Real-IP {client_ip}
       # Retry once on transient errors (same idle-keepalive race as the
       # JSON-RPC handler above, against varnish/postgrest backends).
@@ -360,6 +399,7 @@ Disallow: /wallet/
       Access-Control-Max-Age "3600"
     }
     reverse_proxy http://varnish {
+      import client_address
       # Retry once on transient errors (same idle-keepalive race as the
       # JSON-RPC handler above, against varnish/postgrest backends).
       lb_try_duration 2s
@@ -374,7 +414,9 @@ Disallow: /wallet/
   }
 
   # Route everything else (currently just swagger documentation)
-  reverse_proxy http://swagger
+  reverse_proxy http://swagger {
+    import client_address
+  }
 }
 
 {{- /* CADDY_SITES addresses that Caddy serves in the clear: http:// or port 80 */ -}}

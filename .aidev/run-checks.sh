@@ -14,7 +14,9 @@
 #   - log-rotation    log_rotation/sync_log_rotation.py --check (CI's check-log-rotation)
 #   - caddy-validate  caddy/Caddyfile.tmpl rendered the way caddy/entrypoint.sh does,
 #                     under each environment in CADDY_VARIANTS below, then
-#                     `caddy validate`; one junit case per variant
+#                     `caddy validate`, and every reverse_proxy hands its upstream
+#                     {client_ip} (.aidev/caddy_upstream_headers.py); one junit case
+#                     per variant
 #   - caddy-smoke     caddy serving the rendered template with stub upstreams; one junit
 #                     case per route checked (.aidev/caddy_smoke.py)
 #   - massive-sync-pacing  ci/scripts/test-massive-sync-pacing.sh (skips the parts that need a
@@ -91,7 +93,9 @@ caddy_validate() {
         {
             echo "env: ${envs[*]}"
             env "${envs[@]}" .aidev/caddy-render.sh "$dir" "$([ "$name" = postgres-public ] && echo postgres-public)" \
-                && (cd "$dir" && env "${envs[@]}" caddy validate --config Caddyfile --adapter caddyfile)
+                && (cd "$dir" && env "${envs[@]}" caddy validate --config Caddyfile --adapter caddyfile) \
+                && (cd "$dir" && env "${envs[@]}" caddy adapt --config Caddyfile --adapter caddyfile > adapted.json) \
+                && python3 .aidev/caddy_upstream_headers.py < "$dir/adapted.json"
         } > "$log" 2>&1 < /dev/null || rc=$?
         [ "$rc" -eq 0 ] || { failed=1; echo "variant $name failed:"; tail -20 "$log"; }
         record "$vcases" "$name" "$rc" "$((SECONDS - t0))" "$log"
