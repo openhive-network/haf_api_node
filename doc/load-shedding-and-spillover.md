@@ -52,6 +52,15 @@ logged, but the published level stays 0 so nothing is actually shed. Arm it
 spike. All thresholds and the per-app `<APP>_SHED_MAXCONNS="normal reduced
 floor"` triples are environment variables (see `.env.example`).
 
+The poller rewrites `/run/shed.level` every `SHED_POLL_INTERVAL` seconds
+(default 5), so its mtime shows the poller is alive. Once the file is older
+than `SHED_LEVEL_MAX_AGE` the agent checks treat the level as 0 (fail-open)
+and the container's Docker healthcheck fails. Unset, the limit follows the
+interval: `max(30, 2 × SHED_POLL_INTERVAL + 20)` seconds, i.e. 30 at the
+default interval and 7220 at an interval of 3600. That leaves room for one
+missed poll plus the poll's own probe time. Set `SHED_LEVEL_MAX_AGE` only to
+override it.
+
 ## Pool-metric caps (log-only by default)
 
 Each postgrest-backed agent check also reads its app postgrest's admin

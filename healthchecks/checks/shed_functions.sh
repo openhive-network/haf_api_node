@@ -10,15 +10,31 @@
 # and then shed with a fast 503 (see "timeout queue" in the haproxy configs).
 #
 # Levels: 0 = normal, 1 = reduced, 2 = floor. Fail-open: if the level file is
-# missing or stale (poller died), readers behave as level 0 and no shedding
-# occurs.
+# missing or stale (older than shed_level_max_age: the poller died), readers
+# behave as level 0 and no shedding occurs.
 
 SHED_LEVEL_FILE="${SHED_LEVEL_FILE:-/run/shed.level}"
-# Consider the published level stale after this many seconds (poller default
-# interval is 5s, so 30s means several missed polls).
-SHED_LEVEL_MAX_AGE="${SHED_LEVEL_MAX_AGE:-30}"
 
 ######### Level readers (used by the agent-check scripts) #########
+
+# Print the age in seconds after which the published level is stale (the
+# poller is taken for dead). SHED_LEVEL_MAX_AGE when set to a whole number;
+# otherwise derived from the poll interval as max(30, 2 * SHED_POLL_INTERVAL
+# + 20): one missed poll plus margin for a poll's own probes (each bounded by
+# PSQL_CHECK_TIMEOUT). The default interval of 5s gives 30. Also used by
+# healthcheck_healthcheck.sh, so the container's health and the readers agree.
+shed_level_max_age() {
+  case "${SHED_LEVEL_MAX_AGE:-}" in
+    ''|*[!0-9]*) ;;
+    *) echo "$SHED_LEVEL_MAX_AGE"; return ;;
+  esac
+  # Leading digits only: sleep also accepts "1.5" or "60s"
+  _slma_interval=${SHED_POLL_INTERVAL:-5}
+  _slma_interval=${_slma_interval%%[!0-9]*}
+  _slma_age=$((2 * ${_slma_interval:-5} + 20))
+  [ "$_slma_age" -ge 30 ] || _slma_age=30
+  echo "$_slma_age"
+}
 
 # Print the current shed level (0/1/2). Fails open to 0.
 shed_level() {
@@ -29,7 +45,7 @@ shed_level() {
   esac
   mtime=$(stat -c %Y "$SHED_LEVEL_FILE" 2>/dev/null) || { echo 0; return; }
   now=$(date +%s)
-  if [ $((now - mtime)) -gt "$SHED_LEVEL_MAX_AGE" ]; then
+  if [ $((now - mtime)) -gt "$(shed_level_max_age)" ]; then
     echo 0
   else
     echo "$level"

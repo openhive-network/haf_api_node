@@ -6,7 +6,8 @@
 # the stateless agent-check scripts just read the published level via
 # shed_functions.sh. Publishing is atomic (write temp file + mv), and the
 # file is rewritten every poll so readers can use its mtime as a liveness
-# signal for the poller itself.
+# signal for the poller itself (stale after shed_level_max_age, which follows
+# SHED_POLL_INTERVAL unless SHED_LEVEL_MAX_AGE is set).
 #
 # Overload = signal A OR signal B (see shed_functions.sh):
 #   A: hivemind postgrest has >= SHED_OVERLOAD_ACTIVE active queries AND the
