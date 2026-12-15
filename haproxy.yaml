@@ -108,6 +108,10 @@ services:
       # logged, but the agent responses always report the normal maxconn.
       SHED_ARMED: "${SHED_ARMED:-false}"
       SHED_POLL_INTERVAL: "${SHED_POLL_INTERVAL:-5}"
+      # Seconds after which the published level counts as stale (poller dead:
+      # agent checks fall back to level 0, the container turns unhealthy).
+      # Empty = max(30, 2 * SHED_POLL_INTERVAL + 20).
+      SHED_LEVEL_MAX_AGE: "${SHED_LEVEL_MAX_AGE:-}"
       SHED_CONFIRMATIONS: "${SHED_CONFIRMATIONS:-2}"
       SHED_COOLDOWN: "${SHED_COOLDOWN:-3}"
       SHED_OVERLOAD_ACTIVE: "${SHED_OVERLOAD_ACTIVE:-24}"

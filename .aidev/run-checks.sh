@@ -21,6 +21,8 @@
 #                     case per route checked (.aidev/caddy_smoke.py)
 #   - massive-sync-pacing  ci/scripts/test-massive-sync-pacing.sh (skips the parts that need a
 #                     docker daemon when there is none)
+#   - shed-staleness  ci/scripts/test-shed-level-staleness.sh: the shed-level staleness limit
+#                     of the haproxy-healthchecks healthcheck and shed_level()
 #
 # Reports go to test-results/<suite>/: junit.xml (one case per step) plus
 # caddy-validate.xml and caddy-smoke.xml.
@@ -64,7 +66,7 @@ compose_lint() {
 run_shellcheck() {
     shellcheck --version | head -2
     shellcheck -f gcc healthchecks/checks/*.sh healthchecks/*.sh early-app-start/*.sh .aidev/*.sh .aidev/runtime/*.sh \
-        transfer_zfs_datasets.sh switch_zfs_datasets.sh repair_permissions.sh zfs_dataset_layout.sh shared_memory_freshness.sh postgresql_memory.sh haf/entrypoint.sh haf/massive_sync_pacing.sh reduce_writebacks.sh reserve_huge_pages.sh memory_plan.sh ci/scripts/test-postgresql-memory.sh ci/scripts/test-memory-plan.sh ci/scripts/test-repair-permissions.sh ci/scripts/test-snapshot-freshness.sh ci/scripts/test-zfs-transfer.sh ci/scripts/test-switch-compose-files.sh ci/scripts/test-haproxy-agent-recreate.sh ci/scripts/test-postgrest-rewriter-recreate.sh ci/scripts/test-postgrest-install-reload.sh postgrest/entrypoint.sh ci/scripts/test-postgrest-app-lock.sh install_lock/hivemind_install.sh ci/scripts/test-hivemind-install-check.sh ci/scripts/test-stack-status.sh ci/scripts/test-replay-timing-report.sh ci/scripts/test-massive-sync-pacing.sh
+        transfer_zfs_datasets.sh switch_zfs_datasets.sh repair_permissions.sh zfs_dataset_layout.sh shared_memory_freshness.sh postgresql_memory.sh haf/entrypoint.sh haf/massive_sync_pacing.sh reduce_writebacks.sh reserve_huge_pages.sh memory_plan.sh ci/scripts/test-postgresql-memory.sh ci/scripts/test-memory-plan.sh ci/scripts/test-repair-permissions.sh ci/scripts/test-snapshot-freshness.sh ci/scripts/test-zfs-transfer.sh ci/scripts/test-switch-compose-files.sh ci/scripts/test-haproxy-agent-recreate.sh ci/scripts/test-postgrest-rewriter-recreate.sh ci/scripts/test-postgrest-install-reload.sh postgrest/entrypoint.sh ci/scripts/test-postgrest-app-lock.sh install_lock/hivemind_install.sh ci/scripts/test-hivemind-install-check.sh ci/scripts/test-stack-status.sh ci/scripts/test-replay-timing-report.sh ci/scripts/test-massive-sync-pacing.sh ci/scripts/test-shed-level-staleness.sh
 }
 
 # Environments the template is rendered under: name, then VAR=value words (no spaces
@@ -112,6 +114,7 @@ for s in "$@"; do
         caddy-validate) step caddy-validate caddy_validate ;;
         caddy-smoke) step caddy-smoke python3 .aidev/caddy_smoke.py "$out" ;;
         massive-sync-pacing) step massive-sync-pacing bash ci/scripts/test-massive-sync-pacing.sh ;;
+        shed-staleness) step shed-staleness bash ci/scripts/test-shed-level-staleness.sh ;;
         *) echo "unknown step: $s" >&2; exit 2 ;;
     esac
 done
