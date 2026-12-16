@@ -155,12 +155,17 @@ ttls:
   hive: NO_CACHE
   bridge: NO_CACHE
   bridge.get_discussion: 6
+  # each *_v2 method keeps the TTL of its v1 counterpart
+  bridge.get_discussion_v2: 6
   bridge.get_account_posts: 12
+  bridge.get_account_posts_v2: 12
   bridge.get_profile: 6
   bridge.get_post: 6
+  bridge.get_post_v2: 6
   bridge.unread_notifications: 3
   # front-end ranked lists repeat by the hundreds per minute; new posts appear up to 60 s late
   bridge.get_ranked_posts: 60
+  bridge.get_ranked_posts_v2: 60
   # observer-dependent (subscription/role), so shorter than the community lists
   bridge.get_community: 30
   # observer-dependent (subscription/role), as get_community
@@ -169,14 +174,20 @@ ttls:
   bridge.list_communities: 60
   bridge.get_trending_topics: 30
   bridge.does_user_follow_any_lists: 3
+  # mostly identical repeats; 30 s keeps a new mute/blacklist visible quickly
+  bridge.get_follow_list: 30
   # lite.* mirrors the bridge methods it wraps; get_info is a per-node capability probe
   lite: NO_CACHE
   lite.get_info: 30
   lite.get_discussion: 6
+  lite.get_discussion_v2: 6
   lite.get_account_posts: 12
+  lite.get_account_posts_v2: 12
   lite.get_post: 6
+  lite.get_post_v2: 6
   # same ranked lists as bridge.get_ranked_posts
   lite.get_ranked_posts: 60
+  lite.get_ranked_posts_v2: 60
   search-api: NO_CACHE
   search-api.find_text: 30
   search-api.find_text_v2: 30
