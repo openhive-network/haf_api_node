@@ -136,7 +136,8 @@ ttls:
   hived.database_api.get_dynamic_global_properties: 1
   appbase: 1
   appbase.block_api: EXPIRE_IF_REVERSIBLE
-  appbase.block_api.get_block_range: NO_CACHE
+  # head-polling clients repeat the same range; needs drone >= 1.28.10 (older drone can't cache it and logs an ERROR per call)
+  appbase.block_api.get_block_range: EXPIRE_IF_REVERSIBLE
   appbase.database_api: 1
   appbase.condenser_api.get_account_reputations: 3600
   appbase.condenser_api.get_block: EXPIRE_IF_REVERSIBLE
