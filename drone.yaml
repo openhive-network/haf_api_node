@@ -1,7 +1,7 @@
 services:
   drone:
-    # pinned apart from HIVE_API_NODE_VERSION: drone/config.yaml's get_block_range TTL needs drone >= 1.28.10
-    image: ${DRONE_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/drone}:${DRONE_VERSION:-1.28.10}
+    # drone/config.yaml's get_block_range TTL needs drone >= 1.28.10; HIVE_API_NODE_VERSION 1.28.11+ carries it
+    image: ${DRONE_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/drone}:${DRONE_VERSION:-${HIVE_API_NODE_VERSION}}
     profiles:
       - servers
       - drone
