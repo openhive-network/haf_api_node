@@ -586,7 +586,11 @@ main() {
     echo "Connections:"
     local line
     while IFS= read -r line; do
-        if [[ $line == WARNING:* ]]; then print_warning "${line#WARNING: }"; else echo "$line"; fi
+        case $line in
+            WARNING:*) print_warning "${line#WARNING: }" ;;
+            NOTE:*) print_info "${line#NOTE: }" ;;
+            *) echo "$line" ;;
+        esac
     done < <(connection_budget_check "$env_file" "$SCRIPT_DIR/connections.conf" || true)
 
     if [[ $apply == false ]]; then

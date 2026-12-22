@@ -574,10 +574,17 @@ app behind pgbouncer; they were measured on one host, so verify them under a
 cold start on other hardware. A deployment that runs two lanes (two PostgRESTs
 per app over one pgbouncer) splits these totals between the lanes, e.g.
 hivemind 30+30 and hafah 24+24. `sudo ./memory_plan.sh` (without `--apply` it
-changes nothing) warns when the enabled pools add up to more than
-`PGBOUNCER_MAX_DB_CONNECTIONS`, when `PGBOUNCER_DEFAULT_POOL_SIZE` is below the
-largest pool, or when `PGBOUNCER_MAX_DB_CONNECTIONS` plus the 83 direct
-connections exceed `max_connections`; `.env.example` explains the sizing. haf_base.yaml
+changes nothing) warns when `PGBOUNCER_DEFAULT_POOL_SIZE` is below the largest
+pool, or when `PGBOUNCER_MAX_DB_CONNECTIONS` plus the 83 direct connections
+exceed `max_connections`. When the enabled pools add up to more than
+`PGBOUNCER_MAX_DB_CONNECTIONS`, as the optional `haf-stats` and `haf-fyp`
+profiles take them (156), it prints a note with the excess instead: queries
+queue in pgbouncer only when every pool runs full at once, and to remove the
+overcommit raise `PGBOUNCER_MAX_DB_CONNECTIONS` and `max_connections` together,
+or lower an optional app's pool. The check reads pool sizes from `.env` only: a
+`*_PGRST_DB_POOL` set in `compose.override.yml` or another compose file counts
+at its default, so set pool sizes in `.env`. `.env.example` explains the
+sizing. haf_base.yaml
 bind-mounts the file into the datadir's `haf_postgresql_conf.d`, so existing
 nodes pick it up too. `max_connections` changes only when PostgreSQL restarts:
 the first `docker compose up -d` after upgrading recreates the haf container
