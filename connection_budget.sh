@@ -63,11 +63,14 @@ _cb_conf_direct_peak() {
     ' "$1"
 }
 
-# connection_budget_check ENV_FILE CONNECTIONS_CONF prints the connection budget and one
-# "WARNING: ..." line for each part that does not fit: the enabled PostgREST pools add up to more
-# than max_db_connections, default_pool_size is below the largest of them, or max_db_connections
-# plus the budget's direct connections at peak exceed max_connections.  Returns 1 when it warned,
-# or when a setting is not a whole number (said on stderr).
+# connection_budget_check ENV_FILE CONNECTIONS_CONF prints the connection budget, a "NOTE: ..."
+# line when the enabled PostgREST pools add up to more than max_db_connections (an overcommit:
+# pgbouncer queues only when every pool runs full at once), and one "WARNING: ..." line for each
+# part that does not fit: default_pool_size is below the largest pool, or max_db_connections plus
+# the budget's direct connections at peak exceed max_connections.  Returns 1 when it warned, or
+# when a setting is not a whole number (said on stderr); a note alone returns 0.
+# Pool sizes come from ENV_FILE and the environment only: a pool set in compose.override.yml or
+# another compose file counts at its default.
 # max_connections is connections.conf's: a later haf_postgresql_conf.d file that overrides it is
 # not read.
 connection_budget_check() {
@@ -92,8 +95,7 @@ connection_budget_check() {
     echo "  max_connections        ${max_connections:-unknown} (${conf##*/}: max_db_connections + ${direct:-?} direct at peak)"
 
     if [[ $total -gt $max_db ]]; then
-        echo "WARNING: the PostgREST pools add up to $total, more than PGBOUNCER_MAX_DB_CONNECTIONS ($max_db): under load their queries queue in pgbouncer"
-        rc=1
+        echo "NOTE: the PostgREST pools add up to $total, $((total - max_db)) more than PGBOUNCER_MAX_DB_CONNECTIONS ($max_db): their queries queue in pgbouncer only when every pool runs full at once.  To remove the overcommit, raise PGBOUNCER_MAX_DB_CONNECTIONS and max_connections together (the budget in connections.conf), or lower an optional app's *_PGRST_DB_POOL in .env"
     fi
     if [[ $pool_size -lt $largest ]]; then
         echo "WARNING: PGBOUNCER_DEFAULT_POOL_SIZE ($pool_size) is below $largest_var ($largest): that pool cannot run full"

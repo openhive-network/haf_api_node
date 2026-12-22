@@ -481,14 +481,20 @@ if grep -qE "add up to|is below|exceed max_connections|could not read" "$WORK/ou
 echo 'HIVEMIND_PGRST_DB_POOL=80' >> "$BIN/.env"
 plan "connections, hivemind pool 80"
 expect "connections, hivemind pool 80" "WARNING.* PGBOUNCER_DEFAULT_POOL_SIZE \(64\) is below HIVEMIND_PGRST_DB_POOL \(80\)"
-expect "connections, hivemind pool 80" "WARNING.* the PostgREST pools add up to 160, more than PGBOUNCER_MAX_DB_CONNECTIONS \(150\)"
+expect "connections, hivemind pool 80" "INFO.* the PostgREST pools add up to 160, 10 more than PGBOUNCER_MAX_DB_CONNECTIONS \(150\)"
 if grep -q "exceed max_connections" "$WORK/out"; then fail "connections, hivemind pool 80: $(cat "$WORK/out")"; fi
 printf 'COMPOSE_PROFILES=core,hafah\nPGBOUNCER_MAX_DB_CONNECTIONS=250\n' >> "$BIN/.env"
 plan "connections, max_db_connections 250"
 expect "connections, max_db_connections 250" "^  PostgREST pools +48 \(HAFAH=48; profiles: core,hafah\)$"
 expect "connections, max_db_connections 250" "WARNING.* PGBOUNCER_MAX_DB_CONNECTIONS \(250\) plus the 83 direct connections at peak exceed max_connections \(300\)"
 if grep -qE "below|add up" "$WORK/out"; then fail "connections, max_db_connections 250: $(cat "$WORK/out")"; fi
-echo "ok: the connection budget warns only when the pools, pgbouncer and max_connections do not fit"
+reset
+echo 'COMPOSE_PROFILES="core,admin,servers,apps,haf-stats,haf-fyp"' >> "$BIN/.env"
+plan "connections, haf-stats and haf-fyp"
+expect "connections, haf-stats and haf-fyp" "^  PostgREST pools +156 \(.* HAF_STATS=8 HAF_FYP=8; "
+expect "connections, haf-stats and haf-fyp" "\[INFO\].* the PostgREST pools add up to 156, 6 more than PGBOUNCER_MAX_DB_CONNECTIONS \(150\): their queries queue in pgbouncer only when every pool runs full at once\.  To remove the overcommit, raise PGBOUNCER_MAX_DB_CONNECTIONS and max_connections together \(the budget in connections\.conf\), or lower an optional app's \*_PGRST_DB_POOL in \.env$"
+if grep -qE "WARNING.*(add up to|is below|exceed max_connections|could not read)" "$WORK/out"; then fail "connections, haf-stats and haf-fyp: warned: $(cat "$WORK/out")"; fi
+echo "ok: the connection budget notes an overcommit of the pools, and warns only when pgbouncer and max_connections do not fit"
 
 for args in "--persist" "--force" "--arc-only" "--sample-seconds x" "--bogus"; do
   # shellcheck disable=SC2086 # split the arguments
