@@ -12,7 +12,8 @@ Every postgrest-backed HAProxy backend has a static per-server `maxconn`
 short `timeout queue` (`API_QUEUE_TIMEOUT=5s`). Requests beyond the cap wait
 briefly in HAProxy's queue and then get a fast 503, instead of piling into
 the postgrest pool and collapsing the database. The caps are deliberately
-generous (at least twice each app's `PGRST_DB_POOL`), so normal traffic is
+generous (at least each app's `PGRST_DB_POOL`: about hivemind's 60 and
+hafah's 48, four to five times the other apps' pools), so normal traffic is
 unaffected. For an app under sustained load, lower its cap to about 1-2x its
 pool (`*_PGRST_DB_POOL`) so the excess queues in HAProxy rather than inside
 postgrest; `.env.example` explains the sizing, including pgbouncer's shared
@@ -29,9 +30,11 @@ The `haproxy-healthchecks` container runs `checks/shed_poller.sh`, a single
 background loop that watches for real database saturation:
 
 - **pg_stat_activity** (as `haf_admin`): the hivemind postgrest pool is
-  backlogged — `>= SHED_OVERLOAD_ACTIVE` active queries with the oldest
-  `>= SHED_OVERLOAD_AGE_S` seconds — or total non-idle backends
-  `>= SHED_OVERLOAD_TOTAL_ACTIVE`.
+  backlogged — `>= SHED_OVERLOAD_ACTIVE` active queries (default 48, about
+  80% of hivemind's pool of 60) with the oldest `>= SHED_OVERLOAD_AGE_S`
+  seconds — or total non-idle backends `>= SHED_OVERLOAD_TOTAL_ACTIVE`
+  (default 135, a little below pgbouncer's `max_db_connections` of 150).
+  Scale both with the pools if you change them.
 - **pgbouncer `SHOW POOLS`** (as `stats`): any pool saturated server-side
   (`sv_active>0 && sv_idle==0`) or any client waiting.
 
@@ -40,10 +43,12 @@ after `SHED_COOLDOWN` quiet polls) it publishes a level 0/1/2 to
 `/run/shed.level`. Each agent-check script reads that level and reports a
 per-app `maxconn:` in its agent response — stepping the backend's effective
 cap down `normal -> reduced -> floor` (e.g. hivemind `64 36 18`, floor never
-0) and back up on recovery. The default triples scale with the default pools
-(hivemind 30, hafah 16): "reduced" sits just above the pool, so the pool stays
-busy and the excess waits in HAProxy's queue instead of postgrest's; "floor"
-is about 60% of the pool, cutting the app's database concurrency. The floor
+0) and back up on recovery. The triples are meant to scale with the pools:
+"reduced" sits just above the pool, so the pool stays busy and the excess
+waits in HAProxy's queue instead of postgrest's; "floor" is about 60% of the
+pool, cutting the app's database concurrency. hivemind's and hafah's default
+triples still follow their earlier pools (30 and 16), so with the stock pools
+(60 and 48) level 1 already cuts those two apps' concurrency. The floor
 keeps the local stack serving its fastest path even while shedding.
 
 `SHED_ARMED=false` (default) is log-only: overload is still detected and

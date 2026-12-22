@@ -555,11 +555,29 @@ daemon; CI does not run it).
 
 ### PostgreSQL connection limit
 
-`connections.conf` sets PostgreSQL's `max_connections` to 200 and documents the
+`connections.conf` sets PostgreSQL's `max_connections` to 300 and documents the
 budget behind it: the connections each service of the full profile set holds at
 steady state and at peaks (installs, hivemind's post-sync index builds and
-vacuums, hived's replay writers), plus 50% headroom. The stock HAF image allows
-100, which a full stack exhausts during hivemind's finalization. haf_base.yaml
+vacuums, hived's replay writers). pgbouncer takes 150 of them, steady and at
+peak (`PGBOUNCER_MAX_DB_CONNECTIONS`, a hard cap), next to 36 direct connections
+steady and 83 at peak: a documented peak of 233, 78% of `max_connections`. The
+stock HAF image allows 100, which a full stack exhausts during hivemind's
+finalization.
+
+Every PostgREST pool reaches PostgreSQL through pgbouncer. The stock pools
+(hivemind 60, hafah 48, the other apps 6 or 8) total 140 for
+`COMPOSE_PROFILES="core,admin,servers,apps"`, so they all fit under pgbouncer's
+150 and run full at once; pgbouncer's `default_pool_size` (64) holds the
+largest of them. These sizes give a cold node (ZFS ARC and shared buffers
+empty after a restart) the headroom to serve heavy load without queueing every
+app behind pgbouncer; they were measured on one host, so verify them under a
+cold start on other hardware. A deployment that runs two lanes (two PostgRESTs
+per app over one pgbouncer) splits these totals between the lanes, e.g.
+hivemind 30+30 and hafah 24+24. `sudo ./memory_plan.sh` (without `--apply` it
+changes nothing) warns when the enabled pools add up to more than
+`PGBOUNCER_MAX_DB_CONNECTIONS`, when `PGBOUNCER_DEFAULT_POOL_SIZE` is below the
+largest pool, or when `PGBOUNCER_MAX_DB_CONNECTIONS` plus the 83 direct
+connections exceed `max_connections`; `.env.example` explains the sizing. haf_base.yaml
 bind-mounts the file into the datadir's `haf_postgresql_conf.d`, so existing
 nodes pick it up too. `max_connections` changes only when PostgreSQL restarts:
 the first `docker compose up -d` after upgrading recreates the haf container

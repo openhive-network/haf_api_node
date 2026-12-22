@@ -114,9 +114,9 @@ services:
       SHED_LEVEL_MAX_AGE: "${SHED_LEVEL_MAX_AGE:-}"
       SHED_CONFIRMATIONS: "${SHED_CONFIRMATIONS:-2}"
       SHED_COOLDOWN: "${SHED_COOLDOWN:-3}"
-      SHED_OVERLOAD_ACTIVE: "${SHED_OVERLOAD_ACTIVE:-24}"
+      SHED_OVERLOAD_ACTIVE: "${SHED_OVERLOAD_ACTIVE:-48}"
       SHED_OVERLOAD_AGE_S: "${SHED_OVERLOAD_AGE_S:-2}"
-      SHED_OVERLOAD_TOTAL_ACTIVE: "${SHED_OVERLOAD_TOTAL_ACTIVE:-45}"
+      SHED_OVERLOAD_TOTAL_ACTIVE: "${SHED_OVERLOAD_TOTAL_ACTIVE:-135}"
       # pgbouncer admin view for the pool-saturation signal ("stats" is a
       # read-only stats_users entry; with the default auth_type=trust no
       # password is needed. Under PGBOUNCER_AUTH_TYPE=md5, add stats:<pass>
