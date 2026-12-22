@@ -184,6 +184,13 @@ services:
       haf-stats-install:
         condition: service_completed_successfully
         restart: true
+    sysctls:
+      # nginx opens a new connection to PostgREST per request, and each closed one holds its
+      # local port in TIME_WAIT for 60 s: the default 32768-60999 range runs out near 470 req/s
+      # (502 "99: Address not available").  Both are per-namespace; drop them once the rewriter
+      # image keeps upstream connections alive.
+      net.ipv4.ip_local_port_range: "1024 65535"
+      net.ipv4.tcp_tw_reuse: "1"
     restart: on-failure
     networks:
       - haf-network

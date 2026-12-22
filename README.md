@@ -553,6 +553,22 @@ rewriter right after the upgraded install, that a plain rerun restarts nothing,
 and that every app in the stack has these dependencies (it needs a docker
 daemon; CI does not run it).
 
+The rewriters' nginx opens a new connection to its PostgREST for every request
+(no upstream keepalive), and each closed connection keeps its local port in
+TIME_WAIT for 60 seconds. With Docker's default `ip_local_port_range`
+(32768-60999) a rewriter runs out of ports at roughly 470 requests per second and
+answers HTTP 502, logging `connect() ... failed (99: Address not available)`. So
+every `*-postgrest-rewriter` service sets `sysctls` `net.ipv4.ip_local_port_range:
+"1024 65535"` and `net.ipv4.tcp_tw_reuse: "1"`, which roughly double its ports and
+let it reuse ports in TIME_WAIT. Both are per network namespace (they change
+nothing on the host) and need no privileges, and a small node never notices them.
+They stay useful until the rewriter images keep upstream connections alive. To
+use other values, set either key under the rewriter's `sysctls` in
+`compose.override.yml`; compose merges the mapping key by key, so yours wins. A
+rewriter recreated with `docker compose up -d` picks them up; check with `docker
+exec <rewriter> cat /proc/sys/net/ipv4/ip_local_port_range
+/proc/sys/net/ipv4/tcp_tw_reuse`.
+
 ### PostgreSQL connection limit
 
 `connections.conf` sets PostgreSQL's `max_connections` to 300 and documents the
