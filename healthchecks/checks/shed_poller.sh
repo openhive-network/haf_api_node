@@ -31,14 +31,14 @@ SHED_CONFIRMATIONS="${SHED_CONFIRMATIONS:-2}"
 SHED_COOLDOWN="${SHED_COOLDOWN:-3}"
 # IMPORTANT: scale these to the deployment's ACTUAL postgrest pool sizes.
 # SHED_OVERLOAD_ACTIVE should be ~80% of hivemind's PGRST_DB_POOL (default
-# pool 30 -> 24); SHED_OVERLOAD_TOTAL_ACTIVE should sit above the server's
-# normal busy concurrency and below pgbouncer's max_db_connections (default
-# 50 -> 45), so it fires before pgbouncer queues every app. If a deployment
-# changes the pools, change these too: thresholds above the pool never fire,
-# thresholds well below it read normal load as overload.
-SHED_OVERLOAD_ACTIVE="${SHED_OVERLOAD_ACTIVE:-24}"
+# pool 60 -> 48); SHED_OVERLOAD_TOTAL_ACTIVE should sit above the server's
+# normal busy concurrency and a little below pgbouncer's max_db_connections
+# (default 150 -> 135), so it fires before pgbouncer queues every app. If a
+# deployment changes the pools, change these too: thresholds above the pool
+# never fire, thresholds well below it read normal load as overload.
+SHED_OVERLOAD_ACTIVE="${SHED_OVERLOAD_ACTIVE:-48}"
 SHED_OVERLOAD_AGE_S="${SHED_OVERLOAD_AGE_S:-2}"
-SHED_OVERLOAD_TOTAL_ACTIVE="${SHED_OVERLOAD_TOTAL_ACTIVE:-45}"
+SHED_OVERLOAD_TOTAL_ACTIVE="${SHED_OVERLOAD_TOTAL_ACTIVE:-135}"
 SHED_ARMED="${SHED_ARMED:-false}"
 SHED_MAX_LEVEL=2
 

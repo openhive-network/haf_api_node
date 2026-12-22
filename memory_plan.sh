@@ -34,6 +34,8 @@ GIB=1073741824
 
 # shellcheck source=postgresql_memory.sh
 . "$SCRIPT_DIR/postgresql_memory.sh"
+# shellcheck source=connection_budget.sh
+. "$SCRIPT_DIR/connection_budget.sh"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -87,8 +89,19 @@ THE PLAN (whole GB; all from postgresql_memory.sh):
   container (the haf project's own included: hived, PostgreSQL's backends, the apps, the proxies)
   and the processes outside containers.  Each cgroup counts memory.current minus its page cache,
   shared memory and huge pages (memory.stat's file and hugetlb), sampled once a second; the plan
-  takes each one's peak.
+  takes each one's peak.  PostgreSQL's backends count only as far as the sampled load ran queries:
+  under full pools up to PGBOUNCER_MAX_DB_CONNECTIONS queries run at once through pgbouncer, plus
+  the direct ones, each using up to work_mem per sort or hash (connections.conf estimates their
+  peak); sample under load, or set HAF_OTHER_SERVICES_GB, to plan for that.
   HAF_OTHER_SERVICES_GB and ZFS_ARC_MAX_GB are read from the environment or $SCRIPT_DIR/.env.
+
+CONNECTIONS:
+  The plan also shows whether the PostgREST pools of the profiles in COMPOSE_PROFILES, pgbouncer's
+  PGBOUNCER_DEFAULT_POOL_SIZE and PGBOUNCER_MAX_DB_CONNECTIONS (read like the settings above, with
+  the compose files' defaults) and connections.conf's max_connections fit together, and warns
+  when the pools add up to more than max_db_connections, when default_pool_size is below the
+  largest pool, or when max_db_connections plus connections.conf's direct connections at peak
+  exceed max_connections.
 
   When $INITRD loads the zfs module, the boot-time zfs_arc_max is the one in its copy of
   $MODPROBE_DIR (unmkinitramfs reads it), which may differ from $MODPROBE_DIR itself.
@@ -568,6 +581,13 @@ main() {
     if [[ $current_huge_pages -gt $huge_pages ]]; then
         print_warning "More huge pages are reserved than the shared segment needs; the plan does not count the excess"
     fi
+
+    echo
+    echo "Connections:"
+    local line
+    while IFS= read -r line; do
+        if [[ $line == WARNING:* ]]; then print_warning "${line#WARNING: }"; else echo "$line"; fi
+    done < <(connection_budget_check "$env_file" "$SCRIPT_DIR/connections.conf" || true)
 
     if [[ $apply == false ]]; then
         echo

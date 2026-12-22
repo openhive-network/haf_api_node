@@ -33,7 +33,7 @@ trap 'rm -rf "$WORK"' EXIT
 # the scripts, with a reserve_huge_pages.sh that only logs how it was called
 BIN="$WORK/haf_api_node"
 mkdir -p "$BIN" "$WORK/stub"
-cp "$REPO_DIR/memory_plan.sh" "$REPO_DIR/postgresql_memory.sh" "$BIN/"
+cp "$REPO_DIR/memory_plan.sh" "$REPO_DIR/postgresql_memory.sh" "$REPO_DIR/connection_budget.sh" "$REPO_DIR/connections.conf" "$BIN/"
 cat > "$BIN/reserve_huge_pages.sh" << EOF
 #!/bin/sh
 echo "reserve_huge_pages.sh \$*" >> "$WORK/reserve.log"
@@ -148,6 +148,7 @@ plan() {
   local name=$1
   shift
   MEMORY_PLAN_ROOT="$ROOT" POSTGRESQL_SHARED_BUFFERS_GB='' HAF_OTHER_SERVICES_GB='' ZFS_ARC_MAX_GB='' PROJECT_NAME='' \
+    COMPOSE_PROFILES='' HIVEMIND_PGRST_DB_POOL='' PGBOUNCER_DEFAULT_POOL_SIZE='' PGBOUNCER_MAX_DB_CONNECTIONS='' \
     "$BIN/memory_plan.sh" --sample-seconds 0 "$@" > "$WORK/out" 2>&1 || fail "$name: exited $? ($(cat "$WORK/out"))"
 }
 
@@ -460,6 +461,34 @@ initrd 36507222016
 reserve "reserve_huge_pages.sh, initramfs without zfs"
 expect "reserve_huge_pages.sh, initramfs without zfs" "\[WARNING\].* At boot: .* = 170\.0GB, more than the 121\.1GB of RAM \(zfs_arc_max=89120571392 in .*/etc/modprobe\.d/zfs\.conf\)$"
 echo "ok: an initramfs without zfs: /etc/modprobe.d is the boot-time source"
+
+# the connection budget: the compose files' defaults, the pools of the enabled profiles,
+# connections.conf's max_connections and its direct connections at peak
+# shellcheck source=../../connection_budget.sh
+. "$REPO_DIR/connection_budget.sh"
+while read -r var default _; do
+  grep -qF "\${$var:-$default}" "$REPO_DIR"/*.yaml || fail "connection_budget.sh: no \${$var:-$default} in the compose files"
+done <<< "$_CB_POOLS"
+grep -qF "\${PGBOUNCER_DEFAULT_POOL_SIZE:-$_CB_DEFAULT_POOL_SIZE}" "$REPO_DIR/pgbouncer.yaml" || fail "connection_budget.sh: pgbouncer.yaml's default_pool_size differs"
+grep -qF "\${PGBOUNCER_MAX_DB_CONNECTIONS:-$_CB_MAX_DB_CONNECTIONS}" "$REPO_DIR/pgbouncer.yaml" || fail "connection_budget.sh: pgbouncer.yaml's max_db_connections differs"
+reset
+echo 'COMPOSE_PROFILES="core,admin,servers,apps"' >> "$BIN/.env"
+plan "connections, stock"
+expect "connections, stock" "^  PostgREST pools +140 \(HIVEMIND=60 HAFAH=48 BALANCE_TRACKER=6 BLOCK_EXPLORER=6 REPUTATION_TRACKER=6 HIVESENSE=6 NFT_TRACKER=8; "
+expect "connections, stock" "^  pgbouncer +default_pool_size 64, max_db_connections 150$"
+expect "connections, stock" "^  max_connections +300 \(connections\.conf: max_db_connections \+ 83 direct at peak\)$"
+if grep -qE "add up to|is below|exceed max_connections|could not read" "$WORK/out"; then fail "connections, stock: warned: $(cat "$WORK/out")"; fi
+echo 'HIVEMIND_PGRST_DB_POOL=80' >> "$BIN/.env"
+plan "connections, hivemind pool 80"
+expect "connections, hivemind pool 80" "WARNING.* PGBOUNCER_DEFAULT_POOL_SIZE \(64\) is below HIVEMIND_PGRST_DB_POOL \(80\)"
+expect "connections, hivemind pool 80" "WARNING.* the PostgREST pools add up to 160, more than PGBOUNCER_MAX_DB_CONNECTIONS \(150\)"
+if grep -q "exceed max_connections" "$WORK/out"; then fail "connections, hivemind pool 80: $(cat "$WORK/out")"; fi
+printf 'COMPOSE_PROFILES=core,hafah\nPGBOUNCER_MAX_DB_CONNECTIONS=250\n' >> "$BIN/.env"
+plan "connections, max_db_connections 250"
+expect "connections, max_db_connections 250" "^  PostgREST pools +48 \(HAFAH=48; profiles: core,hafah\)$"
+expect "connections, max_db_connections 250" "WARNING.* PGBOUNCER_MAX_DB_CONNECTIONS \(250\) plus the 83 direct connections at peak exceed max_connections \(300\)"
+if grep -qE "below|add up" "$WORK/out"; then fail "connections, max_db_connections 250: $(cat "$WORK/out")"; fi
+echo "ok: the connection budget warns only when the pools, pgbouncer and max_connections do not fit"
 
 for args in "--persist" "--force" "--arc-only" "--sample-seconds x" "--bogus"; do
   # shellcheck disable=SC2086 # split the arguments
