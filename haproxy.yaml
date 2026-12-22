@@ -12,8 +12,8 @@ services:
       # postgrest-backed backends (see haproxy/00-global.cfg for the defaults'
       # rationale). If you override a *_SERVER_MAXCONN, keep the matching
       # *_SHED_MAXCONNS "normal" value (haproxy-healthchecks below) in sync.
-      HIVEMIND_SERVER_MAXCONN: "${HIVEMIND_SERVER_MAXCONN:-64}"
-      HAFAH_SERVER_MAXCONN: "${HAFAH_SERVER_MAXCONN:-48}"
+      HIVEMIND_SERVER_MAXCONN: "${HIVEMIND_SERVER_MAXCONN:-120}"
+      HAFAH_SERVER_MAXCONN: "${HAFAH_SERVER_MAXCONN:-96}"
       BALANCE_TRACKER_SERVER_MAXCONN: "${BALANCE_TRACKER_SERVER_MAXCONN:-32}"
       BLOCK_EXPLORER_SERVER_MAXCONN: "${BLOCK_EXPLORER_SERVER_MAXCONN:-32}"
       REPUTATION_TRACKER_SERVER_MAXCONN: "${REPUTATION_TRACKER_SERVER_MAXCONN:-32}"
@@ -126,8 +126,8 @@ services:
       # Per-app "normal reduced floor" maxconn triples reported by the agent
       # checks. "normal" should match the *_SERVER_MAXCONN static caps on the
       # haproxy service; floor is never 0, so shedding can't cause an outage.
-      HIVEMIND_SHED_MAXCONNS: "${HIVEMIND_SHED_MAXCONNS:-64 36 18}"
-      HAFAH_SHED_MAXCONNS: "${HAFAH_SHED_MAXCONNS:-48 20 10}"
+      HIVEMIND_SHED_MAXCONNS: "${HIVEMIND_SHED_MAXCONNS:-120 64 36}"
+      HAFAH_SHED_MAXCONNS: "${HAFAH_SHED_MAXCONNS:-96 52 30}"
       HAFBE_SHED_MAXCONNS: "${HAFBE_SHED_MAXCONNS:-32 8 4}"
       BTRACKER_SHED_MAXCONNS: "${BTRACKER_SHED_MAXCONNS:-32 8 4}"
       REPTRACKER_SHED_MAXCONNS: "${REPTRACKER_SHED_MAXCONNS:-32 8 4}"
@@ -158,8 +158,8 @@ services:
       PROXY_WHITELIST_METRICS_URL: "${PROXY_WHITELIST_METRICS_URL:-http://proxy-whitelist-postgrest:3001/metrics}"
       # The fail-open cap when /metrics can't be read: the same static caps as
       # the haproxy service above.
-      HIVEMIND_SERVER_MAXCONN: "${HIVEMIND_SERVER_MAXCONN:-64}"
-      HAFAH_SERVER_MAXCONN: "${HAFAH_SERVER_MAXCONN:-48}"
+      HIVEMIND_SERVER_MAXCONN: "${HIVEMIND_SERVER_MAXCONN:-120}"
+      HAFAH_SERVER_MAXCONN: "${HAFAH_SERVER_MAXCONN:-96}"
       BALANCE_TRACKER_SERVER_MAXCONN: "${BALANCE_TRACKER_SERVER_MAXCONN:-32}"
       BLOCK_EXPLORER_SERVER_MAXCONN: "${BLOCK_EXPLORER_SERVER_MAXCONN:-32}"
       REPUTATION_TRACKER_SERVER_MAXCONN: "${REPUTATION_TRACKER_SERVER_MAXCONN:-32}"

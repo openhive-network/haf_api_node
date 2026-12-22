@@ -8,11 +8,11 @@ There are two independent layers plus an optional third.
 ## Layer 1 — static per-server cap (always on, generous)
 
 Every postgrest-backed HAProxy backend has a static per-server `maxconn`
-(`HIVEMIND_SERVER_MAXCONN=64`, `HAFAH_SERVER_MAXCONN=48`, others 32) and a
+(`HIVEMIND_SERVER_MAXCONN=120`, `HAFAH_SERVER_MAXCONN=96`, others 32) and a
 short `timeout queue` (`API_QUEUE_TIMEOUT=5s`). Requests beyond the cap wait
 briefly in HAProxy's queue and then get a fast 503, instead of piling into
 the postgrest pool and collapsing the database. The caps are deliberately
-generous (at least each app's `PGRST_DB_POOL`: about hivemind's 60 and
+generous (at least twice each app's `PGRST_DB_POOL`: twice hivemind's 60 and
 hafah's 48, four to five times the other apps' pools), so normal traffic is
 unaffected. For an app under sustained load, lower its cap to about 1-2x its
 pool (`*_PGRST_DB_POOL`) so the excess queues in HAProxy rather than inside
@@ -42,13 +42,12 @@ With hysteresis (tighten after `SHED_CONFIRMATIONS` overloaded polls, loosen
 after `SHED_COOLDOWN` quiet polls) it publishes a level 0/1/2 to
 `/run/shed.level`. Each agent-check script reads that level and reports a
 per-app `maxconn:` in its agent response — stepping the backend's effective
-cap down `normal -> reduced -> floor` (e.g. hivemind `64 36 18`, floor never
+cap down `normal -> reduced -> floor` (e.g. hivemind `120 64 36`, floor never
 0) and back up on recovery. The triples are meant to scale with the pools:
 "reduced" sits just above the pool, so the pool stays busy and the excess
 waits in HAProxy's queue instead of postgrest's; "floor" is about 60% of the
-pool, cutting the app's database concurrency. hivemind's and hafah's default
-triples still follow their earlier pools (30 and 16), so with the stock pools
-(60 and 48) level 1 already cuts those two apps' concurrency. The floor
+pool, cutting the app's database concurrency. hivemind's default triple
+`120 64 36` and hafah's `96 52 30` follow their stock pools of 60 and 48. The floor
 keeps the local stack serving its fastest path even while shedding.
 
 `SHED_ARMED=false` (default) is log-only: overload is still detected and
