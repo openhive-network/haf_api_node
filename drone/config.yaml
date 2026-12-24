@@ -200,11 +200,15 @@ ttls:
   search-api.find_similar_v2: 30
 
 # how long to wait for the backend to respond before giving up
+# bridge and hive (hivemind) wait 5s: a longer upstream wait only holds open
+# requests whose clients have already given up, spending hivemind's capacity on
+# answers nobody receives. If your clients wait longer than 5s for hivemind
+# calls, raise them in config.local.yaml.
 timeouts:
-  bridge: 30
+  bridge: 5
   lite: 30
   search-api: 30
-  hive: 30
+  hive: 5
   hived: 5
   hived.network_broadcast_api: 0
   appbase: 3
