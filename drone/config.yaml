@@ -4,7 +4,11 @@ drone:
   hostname: 0.0.0.0
   cache_max_capacity: 1073741824
   operator_message: "Drone by Deathwing"
-  middleware_connection_threads: 8
+  # Despite the name, not a thread count: the number of idle upstream connections drone keeps
+  # per host (reqwest pool_max_idle_per_host).  It has to cover drone's peak concurrency towards
+  # HAProxy (the summed backend maxconns plus queued requests), or every connection released
+  # beyond it is closed and the next request pays a new connect() and local-port search.
+  middleware_connection_threads: 1024
 
   # Add CORS headers.  By default, the haf_api_node stack adds them at the Caddy level so
   # they're not needed here
