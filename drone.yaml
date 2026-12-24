@@ -23,6 +23,13 @@ services:
     depends_on:
       haproxy:
         condition: service_healthy
+    sysctls:
+      # Connections drone opens to HAProxy beyond its idle pool hold their local port in
+      # TIME_WAIT for 60 s; at high load the default 32768-60999 range runs short and connect()
+      # spends most of drone's CPU searching for a free port (haf_api_node#178).  Same settings
+      # as the postgrest rewriters; both are per-namespace.
+      net.ipv4.ip_local_port_range: "1024 65535"
+      net.ipv4.tcp_tw_reuse: "1"
     restart: unless-stopped
     networks:
       - haf-network
