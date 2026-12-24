@@ -9,7 +9,7 @@ There are two independent layers plus an optional third.
 
 Every postgrest-backed HAProxy backend has a static per-server `maxconn`
 (`HIVEMIND_SERVER_MAXCONN=120`, `HAFAH_SERVER_MAXCONN=96`, others 32) and a
-short `timeout queue` (`API_QUEUE_TIMEOUT=5s`). Requests beyond the cap wait
+short `timeout queue` (`API_QUEUE_TIMEOUT=3s`). Requests beyond the cap wait
 briefly in HAProxy's queue and then get a fast 503, instead of piling into
 the postgrest pool and collapsing the database. The caps are deliberately
 generous (at least twice each app's `PGRST_DB_POOL`: twice hivemind's 60 and
@@ -85,9 +85,16 @@ the lower of the cap and the shed-level value when `SHED_ARMED=true`. `off`
 skips `/metrics`. HAProxy keeps the last agent-set maxconn, so after going
 from `on` back to `log`/`off`, restart haproxy to restore the static caps.
 
-`*_PGRST_DB_POOL_ACQUISITION_TIMEOUT` defaults to 4s, below
-`API_QUEUE_TIMEOUT` (5s), so requests beyond the pool fail in HAProxy's queue
-with a fast 503 rather than as a later postgrest 504.
+The two waits are sequential. A request above the cap waits up to
+`API_QUEUE_TIMEOUT` (3s) in HAProxy's queue, then a request forwarded beyond
+the pool waits up to `*_PGRST_DB_POOL_ACQUISITION_TIMEOUT` (4s) in postgrest
+for a pool slot before a 504. The 3s queue wait is about a 5s client wall
+minus the time to answer, so a request that leaves the queue can still be
+answered in time; the closer a cap is to its pool, the fewer requests take the
+postgrest wait as well. These defaults (3s and 4s) were tested together under
+overload, along with HAProxy's `option abortonclose` (a queued request whose
+client has closed is dropped, not forwarded) and drone's 5s `bridge`/`hive`
+timeouts.
 
 Checking it on a running stack (hivesense as the example):
 
