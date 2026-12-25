@@ -5,8 +5,8 @@
 # `haf` restarts on a new address PgBouncer kept connecting to the old one for
 # up to ten minutes, whatever dns_max_ttl said.  evdns keeps no cache of its
 # own, so dns_max_ttl bounds how long a stale address is used.
-ARG PGBOUNCER_VERSION=1.25.1
-ARG PGBOUNCER_SHA256=6e566ae92fe3ef7f6a1b9e26d6049f7d7ca39c40e29e7b38f6d5500ae15d8465
+ARG PGBOUNCER_VERSION=1.26.2
+ARG PGBOUNCER_SHA256=bc3c7241160cda1648d34a89bea317b2a0be5db0a276b4232b4a880d603956d7
 
 FROM registry.gitlab.syncad.com/hive/haf_api_node/alpine:3.23.5 AS builder
 ARG PGBOUNCER_VERSION
