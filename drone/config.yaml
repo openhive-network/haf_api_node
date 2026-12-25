@@ -112,6 +112,7 @@ urls:
   appbase.condenser_api.get_state: hivemind
 
 # TTLs can have the values NO_EXPIRE, NO_CACHE, EXPIRE_IF_REVERSIBLE, 
+# EXPIRE_IF_REVERSIBLE_HISTORY: <seconds>,
 # or a positive integer number of seconds to cache the result.
 #
 # EXPIRE_IF_REVERSIBLE will act as if the TTL is 9 seconds if the data
@@ -120,6 +121,14 @@ urls:
 # the call for EXPIRE_IF_REVERSIBLE to work, otherwise it will treat 
 # this as NO_CACHE.  Currently Jussi knows how to decode get_block & 
 # get_block_header responses
+#
+# EXPIRE_IF_REVERSIBLE_HISTORY: <seconds> is for get_account_history only.  A page
+# that can no longer change (explicit start, no operation filter, last returned
+# sequence number equal to start, every operation irreversible) is cached for 1 hour;
+# any other non-empty page is cached for the given seconds.  The hour is a bound, not
+# NO_EXPIRE, because an account's history numbering can change across HAF upgrades
+# (drone#5, hive#867).  Needs drone >= 1.28.10-rc1: an older drone fails to start with
+# "Unable to parse config".
 ttls:
   hived: 3
   hived.login_api: NO_CACHE
@@ -147,7 +156,10 @@ ttls:
   appbase.condenser_api.get_block: EXPIRE_IF_REVERSIBLE
   appbase.condenser_api.get_ticker: 1
   appbase.condenser_api.get_accounts: 6
-  appbase.condenser_api.get_account_history: 6
+  # clients re-read fixed old pages for minutes: 1 h for those (bounded, numbering can change across HAF upgrades), 6 s near head
+  appbase.condenser_api.get_account_history: {EXPIRE_IF_REVERSIBLE_HISTORY: 6}
+  # same pages and same bound as condenser_api's, so the same 6 s near head
+  appbase.account_history_api.get_account_history: {EXPIRE_IF_REVERSIBLE_HISTORY: 6}
   appbase.condenser_api.get_content: 6
   # busy threads are re-fetched many times a minute; matches get_content
   appbase.condenser_api.get_content_replies: 6
