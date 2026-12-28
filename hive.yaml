@@ -4,7 +4,8 @@ services:
       - hive
     networks:
       - haf-network
-    image: ${HIVE_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/hive}:${HIVE_VERSION:-${HIVE_API_NODE_VERSION}}
+    # hive has no 1.28.12 release (its mainnet HIVE_BLOCKCHAIN_VERSION is unchanged); 1.28.12 keeps hive 1.28.11
+    image: ${HIVE_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/hive}:${HIVE_VERSION:-1.28.11}
     tty: true
     stdin_open: true
     init: true
