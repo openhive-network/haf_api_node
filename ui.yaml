@@ -18,7 +18,9 @@ services:
       retries: 5
       start_period: 30s
   denser-blog:
-    image: registry.gitlab.syncad.com/hive/denser/blog-subdirectory:${DENSER_VERSION:-${HIVE_API_NODE_VERSION}}
+    # 1.28.13 is a denser-only release, ahead of the rest of the stack.  Return both denser images
+    # to HIVE_API_NODE_VERSION at the next whole-stack release.
+    image: registry.gitlab.syncad.com/hive/denser/blog-subdirectory:${DENSER_VERSION:-1.28.13}
     restart: unless-stopped
     environment:
       PORT: 80
@@ -62,7 +64,8 @@ services:
     networks:
       haf-network:
   denser-wallet:
-    image: registry.gitlab.syncad.com/hive/denser/wallet-subdirectory:${DENSER_VERSION:-${HIVE_API_NODE_VERSION}}
+    # pinned like denser-blog above
+    image: registry.gitlab.syncad.com/hive/denser/wallet-subdirectory:${DENSER_VERSION:-1.28.13}
     environment:
       PORT: 80
       REACT_APP_API_ENDPOINT: https://${PUBLIC_HOSTNAME}
