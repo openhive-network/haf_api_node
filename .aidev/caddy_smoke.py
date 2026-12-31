@@ -21,6 +21,13 @@ excludes the loopback (cases prefixed `untrusted peer: `), and with it set empty
 trust no proxy (cases prefixed `no trusted proxies: `), the upstream gets only the
 client's own address.
 
+Checks the per-client rate limit's exemption of the stack's own Docker network, with a
+low limit and requests sent from different loopback addresses, some of them named as
+the stack's in DOCKER_NETWORK_SUBNETS (cases prefixed `rate limit: `), and that without
+that variable every client is limited (`rate limit, no stack subnets: `). Checks the
+subnets caddy/entrypoint.sh detects from a container's routes, with `ip` stubbed (cases
+prefixed `entrypoint: `).
+
 Then serves HTTPS with Caddy's internal CA (`tls internal`) for the CADDY_SITES forms
 .env.example documents: HTTPS only (taken from PUBLIC_HOSTNAME), HTTP and HTTPS
 mixed, and HTTP for any host. Checks the certificate's key type and which key
@@ -53,6 +60,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -60,6 +68,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -248,13 +257,20 @@ def request(
     path: str,
     body: bytes | None = None,
     headers: dict[str, str] | None = None,
+    source: str | None = None,
 ) -> Response:
+    """Send a request to `TARGET`, from the loopback address `source` if given (HTTP only)."""
     if TARGET.scheme == "https":
         conn: http.client.HTTPConnection = http.client.HTTPSConnection(
             "localhost", CADDY_TLS_PORT, timeout=10, context=TARGET.context
         )
     else:
-        conn = http.client.HTTPConnection("localhost", CADDY_PORT, timeout=10)
+        conn = http.client.HTTPConnection(
+            "localhost",
+            CADDY_PORT,
+            timeout=10,
+            source_address=(source, 0) if source else None,
+        )
     try:
         conn.request(
             method,
@@ -604,6 +620,68 @@ def client_address_checks(peer_trusted: bool) -> list[tuple[str, Callable[[], st
     return checks
 
 
+RATE_LIMIT_EVENTS = 5
+RATE_LIMIT_ENV = {
+    "CADDY_RATE_LIMIT_EVENTS": str(RATE_LIMIT_EVENTS),
+    "CADDY_RATE_LIMIT_WINDOW": "10m",
+}
+# Loopback addresses standing in for the stack's network. The default
+# CADDY_TRUSTED_PROXIES trusts every loopback peer, as it does a LAN client.
+STACK_SUBNETS = "127.0.1.0/24 ::1/128"
+
+
+def check_rate_limit(
+    source: str, limited: bool, forwarded_for: str | None = None
+) -> Callable[[], str]:
+    """Requests from `source` (with `X-Forwarded-For: forwarded_for` if given) beyond the
+    limit get 429 if `limited`, else 200. Each check needs a client address of its own:
+    the counts last for the whole variant."""
+
+    def check() -> str:
+        headers = {} if forwarded_for is None else {"X-Forwarded-For": forwarded_for}
+        responses = [
+            request("GET", SMALL_PATH, headers=headers, source=source)
+            for _ in range(RATE_LIMIT_EVENTS * 2)
+        ]
+        peers = {response.peer for response in responses}
+        assert peers == {source}, f"sent from {peers}, not {source}"
+        statuses = [response.status for response in responses]
+        beyond = 429 if limited else 200
+        assert statuses == [200] * RATE_LIMIT_EVENTS + [beyond] * RATE_LIMIT_EVENTS, statuses
+        return f"from {source}, X-Forwarded-For {forwarded_for!r}: {statuses}"
+
+    return check
+
+
+RATE_LIMIT_CHECKS: list[tuple[str, Callable[[], str]]] = [
+    ("stack peer not limited", check_rate_limit("127.0.1.1", limited=False)),
+    ("IPv6 stack peer not limited", check_rate_limit("::1", limited=False)),
+    ("other peer limited", check_rate_limit("127.0.2.1", limited=True)),
+    (
+        "other peer forging a stack X-Forwarded-For limited",
+        check_rate_limit("127.0.2.2", limited=True, forwarded_for="127.0.1.2"),
+    ),
+    (
+        "stack peer forwarding an outside client limited",
+        check_rate_limit("127.0.1.3", limited=True, forwarded_for=FORGED),
+    ),
+]
+
+# Caddy takes a forwarded address as client_ip only if it isn't itself a trusted proxy's,
+# as every stack address is under the default CADDY_TRUSTED_PROXIES.
+FORGED_CLIENT_CHECKS: list[tuple[str, Callable[[], str]]] = [
+    (
+        "relay forwarding a stack address limited",
+        check_rate_limit("127.0.2.1", limited=True, forwarded_for="127.0.1.2"),
+    ),
+]
+
+NO_STACK_SUBNETS_CHECKS: list[tuple[str, Callable[[], str]]] = [
+    ("stack peer limited", check_rate_limit("127.0.1.1", limited=True)),
+    ("other peer limited", check_rate_limit("127.0.2.1", limited=True)),
+]
+
+
 def check_key(curve: str) -> Callable[[], str]:
     """The certificate Caddy serves over HTTPS has a key on `curve` (OpenSSL's name)."""
 
@@ -917,6 +995,25 @@ VARIANTS: list[
         "http",
         client_address_checks(peer_trusted=False),
     ),
+    (
+        "rate limit: ",
+        {**RATE_LIMIT_ENV, "DOCKER_NETWORK_SUBNETS": STACK_SUBNETS},
+        {},
+        "http",
+        RATE_LIMIT_CHECKS,
+    ),
+    (
+        "rate limit, only a relay trusted: ",
+        {
+            **RATE_LIMIT_ENV,
+            "DOCKER_NETWORK_SUBNETS": STACK_SUBNETS,
+            "CADDY_TRUSTED_PROXIES": "127.0.2.0/24",
+        },
+        {},
+        "http",
+        FORGED_CLIENT_CHECKS,
+    ),
+    ("rate limit, no stack subnets: ", RATE_LIMIT_ENV, {}, "http", NO_STACK_SUBNETS_CHECKS),
     ("mixed http: ", MIXED_SITES, {}, "http", CHECKS),
     ("mixed https: ", MIXED_SITES, {}, "https", TLS_CHECKS + CHECKS),
     (
@@ -948,6 +1045,68 @@ VARIANTS: list[
             ("rest api via varnish", check_rest_api),
             ("fallback to swagger", check_proxied("swagger", "/")),
         ],
+    ),
+]
+
+
+# --- caddy/entrypoint.sh ------------------------------------------------------
+
+# `ip route` and `ip -6 route` as the caddy image's busybox prints them in a container
+# on one Docker network with IPv6 enabled.
+ROUTES_IPV4 = """default via 172.18.0.1 dev eth0 
+172.18.0.0/16 dev eth0 scope link  src 172.18.0.2 
+"""
+ROUTES_IPV6 = """fd27:19c0:8d7a:3::/64 dev eth0  metric 256 
+fe80::/64 dev eth0  metric 256 
+default via fd27:19c0:8d7a:3::1 dev eth0  metric 1024 
+"""
+SECOND_NETWORK_ROUTE = "172.19.0.0/16 dev eth1 scope link  src 172.19.0.2 \n"
+
+
+def check_detected_subnets(ipv4: str, ipv6: str, expected: str) -> Callable[[], str]:
+    """With these routes, entrypoint.sh hands Caddy DOCKER_NETWORK_SUBNETS=`expected`."""
+
+    def check() -> str:
+        with tempfile.TemporaryDirectory() as bin_dir:
+            stub = os.path.join(bin_dir, "ip")
+            with open(stub, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "#!/bin/sh\n"
+                    f'if [ "$1" = -6 ]; then printf %s {shlex.quote(ipv6)}; '
+                    f"else printf %s {shlex.quote(ipv4)}; fi\n"
+                )
+            os.chmod(stub, 0o755)
+            result = subprocess.run(
+                [
+                    "sh",
+                    os.path.join(REPO, "caddy", "entrypoint.sh"),
+                    *("sh", "-c", 'echo "subnets=$DOCKER_NETWORK_SUBNETS"'),
+                ],
+                env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        assert result.stdout.splitlines()[-1] == f"subnets={expected}", result.stdout
+        return result.stdout
+
+    return check
+
+
+ENTRYPOINT_CHECKS: list[tuple[str, Callable[[], str]]] = [
+    (
+        "IPv4 and IPv6 subnets detected",
+        check_detected_subnets(
+            ROUTES_IPV4, ROUTES_IPV6, "172.18.0.0/16 fd27:19c0:8d7a:3::/64"
+        ),
+    ),
+    (
+        "IPv4-only network detected",
+        check_detected_subnets(ROUTES_IPV4, "", "172.18.0.0/16"),
+    ),
+    (
+        "several networks give no subnets",
+        check_detected_subnets(ROUTES_IPV4 + SECOND_NETWORK_ROUTE, ROUTES_IPV6, ""),
     ),
 ]
 
@@ -1057,7 +1216,7 @@ def main(out_dir: str) -> int:
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
     start_stubs()
-    results = []
+    results = run_checks(ENTRYPOINT_CHECKS, "entrypoint: ")
     for prefix, env_overrides, snippets, scheme, checks in VARIANTS:
         results += run_variant(out_dir, prefix, env_overrides, snippets, scheme, checks)
     write_junit(os.path.join(out_dir, "caddy-smoke.xml"), results)
