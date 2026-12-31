@@ -61,6 +61,72 @@ reverse_proxy http://my-app:8080 {
 }
 ```
 
+## Rate limiting
+
+Caddy limits each client address to `CADDY_RATE_LIMIT_EVENTS` requests per
+`CADDY_RATE_LIMIT_WINDOW` (600 per minute by default).  The node's own services
+are exempt: denser renders pages by calling the node's API through Caddy, and
+would otherwise use up one client's limit.  When Caddy starts, it detects the
+IPv4 and IPv6 subnets of the stack's Docker network and logs them:
+```bash
+docker compose logs caddy | grep 'Docker network subnets'
+```
+
+A request is exempt only when both the address that connected to Caddy and the
+client address (`{client_ip}`) are in those subnets.  A LAN client is still
+limited, even if it sends an `X-Forwarded-For` with a stack address, and so is an
+outside client that a proxy on the stack's network forwards.
+
+The subnets include the network's gateway, because a container that calls
+`https://${PUBLIC_HOSTNAME}` normally reaches Caddy from the gateway's address.
+So the exemption also covers everything else that arrives from the gateway or the
+network:
+- processes on the host that call Caddy through `127.0.0.1`
+- outside clients that Docker passes on through its userland proxy, e.g. IPv6
+  clients on a host where Docker's `ip6tables` is off
+- outside clients of a proxy on the stack's network whose `X-Forwarded-For` Caddy
+  doesn't use, because the proxy doesn't send it or isn't in
+  `CADDY_TRUSTED_PROXIES`
+
+Nothing is exempt when:
+- Caddy is attached to more than one network, since it can't tell which one is the
+  stack's (it logs `exempting none from the rate limit`)
+- the Caddy image is older than this feature: updating the checkout alone isn't
+  enough
+
+### Your own rate limit in a snippet
+
+The exemption applies only to the built-in limit.  If you define your own
+`rate_limit` zone in a snippet, exempt the stack's network there too, or your
+zone will throttle the node's own denser.  Find the subnets with the command
+above, or with:
+```bash
+docker network inspect <NETWORK_NAME from .env> | grep '"Subnet"'
+```
+
+For example, to exempt a CI VLAN (`10.20.0.0/24`) as well, set
+`CADDY_RATE_LIMIT_ENABLED=false` to turn off the built-in limit, and create
+`rate-limit.snippet` with your own subnets in place of these:
+```
+rate_limit {
+  zone my_limit {
+    match {
+      not client_ip 10.20.0.0/24
+      not {
+        remote_ip 172.18.0.0/16 fd27:19c0:8d7a:3::/64
+        client_ip 172.18.0.0/16 fd27:19c0:8d7a:3::/64
+      }
+    }
+    key {client_ip}
+    events 600
+    window 1m
+  }
+}
+```
+
+Docker chooses the subnets when it creates the network, so check them again if
+the network is ever recreated (e.g. after `docker compose down`).
+
 ## Restrict access to the admin endpoints
 
 By default, admin endpoints are restricted to localhost and the Docker host.

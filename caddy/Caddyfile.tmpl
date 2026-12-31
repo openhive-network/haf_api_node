@@ -123,10 +123,24 @@
 
 {{/* Rate limiting logic */}}
 {{- $rateLimitEnabled := getenv "CADDY_RATE_LIMIT_ENABLED" "true" -}}
+{{- /* Set by entrypoint.sh; unset with a caddy image older than this template */ -}}
+{{- $stackSubnets := strings.TrimSpace (getenv "DOCKER_NETWORK_SUBNETS") -}}
 {{ if ne $rateLimitEnabled "false" }}
   # Rate limit by client IP
   rate_limit {
     zone apilimit {
+{{- if ne $stackSubnets "" }}
+      # The stack's own services (denser renders pages by calling this API) aren't
+      # limited. Both addresses must be the stack's: client_ip alone can be forged by
+      # any trusted proxy, and remote_ip alone would exempt the outside clients that a
+      # proxy on the stack's network forwards.
+      match {
+        not {
+          remote_ip {{ $stackSubnets }}
+          client_ip {{ $stackSubnets }}
+        }
+      }
+{{- end }}
       key {client_ip}
       events {{ getenv "CADDY_RATE_LIMIT_EVENTS" "600" }}
       window {{ getenv "CADDY_RATE_LIMIT_WINDOW" "1m" }}
