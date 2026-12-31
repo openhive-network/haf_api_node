@@ -352,7 +352,7 @@ services:
       ofelia.job-exec.datecron.schedule: "@daily"
       ofelia.job-exec.datecron.command: "/bin/sh -c '/usr/local/bin/pgbadger -I -O /pgbadger_output /postgresql_logs/*'"
   ofelia:
-    image: mcuadros/ofelia:v0.3.22
+    image: mcuadros/ofelia:0.3.22
     profiles:
       - pgbadger
     command: daemon --docker
