@@ -24,7 +24,10 @@ services:
     restart: unless-stopped
     environment:
       PORT: 80
-      NODE_OPTIONS: --max-old-space-size=8192
+      # server processes sharing the port; each gets the heap cap below, so raise one and lower
+      # the other together (see DENSER_WORKERS in .env.example)
+      DENSER_WORKERS: ${DENSER_WORKERS:-1}
+      NODE_OPTIONS: --max-old-space-size=${DENSER_MAX_OLD_SPACE_MB:-8192}
       REACT_APP_API_ENDPOINT: https://${PUBLIC_HOSTNAME}
       REACT_APP_IMAGES_ENDPOINT: https://images.hive.blog/
       REACT_APP_SITE_DOMAIN: https://${PUBLIC_HOSTNAME}/blog
@@ -48,7 +51,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 12G
+          memory: ${DENSER_BLOG_MEM_LIMIT:-12G}
         reservations:
           memory: 2G
     healthcheck:
@@ -68,6 +71,7 @@ services:
     image: registry.gitlab.syncad.com/hive/denser/wallet-subdirectory:${DENSER_VERSION:-1.28.13}
     environment:
       PORT: 80
+      DENSER_WORKERS: ${DENSER_WALLET_WORKERS:-1}
       REACT_APP_API_ENDPOINT: https://${PUBLIC_HOSTNAME}
       REACT_APP_SSR_HOST: https://${PUBLIC_HOSTNAME}
       REACT_APP_IMAGES_ENDPOINT: https://images.hive.blog/
