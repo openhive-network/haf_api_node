@@ -4,8 +4,9 @@ services:
       - hive
     networks:
       - haf-network
-    # hive has no 1.28.12 release (its mainnet HIVE_BLOCKCHAIN_VERSION is unchanged); 1.28.12 keeps hive 1.28.11
-    image: ${HIVE_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/hive}:${HIVE_VERSION:-1.28.11}
+    # hive 1.28.14 fixes a node crash.  hive is released on its own schedule (it has no 1.28.12), so
+    # this default doesn't follow HIVE_API_NODE_VERSION.
+    image: ${HIVE_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/hive}:${HIVE_VERSION:-1.28.14}
     tty: true
     stdin_open: true
     init: true

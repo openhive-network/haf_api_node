@@ -282,7 +282,7 @@ services:
         condition: service_started
         restart: true
   hive-openapi-spec:
-    # hive has no 1.28.12 release; 1.28.12 keeps hive 1.28.11's API spec
+    # stays at 1.28.11 while hived runs 1.28.14: 1.28.14 changes no API, so the 1.28.11 spec still matches
     image: ${HIVE_OPENAPI_SPEC_IMAGE:-${HIVE_API_NODE_REGISTRY:-registry.hive.blog}/hive/openapi-spec}:${HIVE_OPENAPI_VERSION:-${HIVE_VERSION:-1.28.11}}
     profiles:
       - servers
